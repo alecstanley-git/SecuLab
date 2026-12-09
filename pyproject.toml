@@ -23,5 +23,11 @@ module-name = ["seculab", "evgeni"]
 [dependency-groups]
 dev = [
     "ipython>=9.18.1",
+    "line-profiler>=5.1.0",
+    "pyinstrument>=5.1.4",
     "pytest>=9.2.0",
 ]
+
+[project.scripts]
+main = "seculab.main:main"
+prof = "seculab.profile:profile"

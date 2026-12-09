@@ -194,14 +194,27 @@ class System:
         if opts is None:
             opts = PhysicsFlags()
 
+        # Fetch the ordered orbits
         inner, outer = self._inner_outer()
+
+        # Repeated calculations are done here and passed into the solver as parameters, to avoid
+        # wasteful computation time for no reason
+        # --- start repeated calcs ---
+
+        # Quadrupole normal
         n_hat = outer.j / np.linalg.norm(outer.j)
+
+        # Magnitude of outer eccentricity
         e_out = np.linalg.norm(outer.e)
-        y0 = np.concatenate([inner.j, inner.e])
 
         # Octupole strength
         mass_factor = (inner.m_in - inner.m_out) / (inner.m_in + inner.m_out)
         eps_vec = mass_factor * (inner.a / outer.a) * outer.e / (1 - e_out**2)
+
+        # --- end repeated calcs ---
+
+        # The initial condition is whatever state the orbit is currently in
+        y0 = np.concatenate([inner.j, inner.e])
 
         sol = solve_ivp(
             rhs_test_particle,

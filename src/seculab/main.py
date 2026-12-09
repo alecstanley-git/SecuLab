@@ -1,19 +1,20 @@
-import numpy as np
-
-import seculab.constants as c
-from seculab.bodies import Orbit, System
-
 import matplotlib.pyplot as plt
+import numpy as np
 import scienceplots
+
+from seculab.bodies import Orbit, System
+import seculab.constants as c
 
 plt.style.use(["science", "grid"])
 
 """
 IMPLEMENTATION PLAN:
 - [ ] Simplest version of the problem: quadrupole, test particle Kozai-Lidov
+- [ ] Used a profiler and identified np.cross() as a potential bottleneck - consider rewriting in Numba later
 """
 
-if __name__ == "__main__":
+
+def main():
     # HD 80606: star + planet (inner), orbited by a stellar companion (outer)
     m_star, m_planet, m_comp = (
         1.1 * c.SOLAR_MASS,
@@ -67,5 +68,8 @@ if __name__ == "__main__":
     ax_i.set_ylabel("$i$ [deg]")
     ax_i.set_xlabel("$t$ [Myr]")
     fig.tight_layout()
-    fig.savefig("figures/kozai_quadrupole.png", dpi=300)
-    plt.show()
+    fig.savefig("figures/kozai_quadrupole.pdf", bbox_inches="tight", dpi=300)
+
+
+if __name__ == "__main__":
+    main()
