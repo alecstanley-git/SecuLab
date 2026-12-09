@@ -1,0 +1,240 @@
+# Note: this test file was written with the assistance of AI (Claude).
+
+import numpy as np
+import pytest
+
+from seculab import constants as c
+from seculab.bodies import Orbit, System
+
+
+def wrap(angle):
+    """Map an angle to (-pi, pi], so 2*pi - 0.1 and -0.1 compare equal."""
+    return (angle + np.pi) % (2 * np.pi) - np.pi
+
+
+# ---------- Orbit: round trip, elements -> vectors -> elements ----------
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_round_trip_random_orbit(seed):
+    rng = np.random.default_rng(seed)
+    ecc = rng.uniform(1e-3, 0.99)
+    inc = rng.uniform(1e-3, np.pi - 1e-3)  # avoid exactly planar; tested separately
+    omega, Omega = rng.uniform(-np.pi, np.pi, size=2)
+
+    el = Orbit.from_elements(1.0, 1.0, 1.0, ecc, inc, omega, Omega).to_elements()
+
+    assert el.a == pytest.approx(1.0, abs=1e-12)
+    assert el.ecc == pytest.approx(ecc, abs=1e-12)
+    assert el.inc == pytest.approx(inc, abs=1e-12)
+    assert wrap(el.omega - omega) == pytest.approx(0.0, abs=1e-12)
+    assert wrap(el.Omega - Omega) == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("inc", [0.0, np.pi])
+def test_round_trip_planar_orbit(inc):
+    # No line of nodes: Omega is set to 0, and omega carries the pericentre direction
+    el = Orbit.from_elements(1.0, 1.0, 1.0, 0.3, inc, 0.7, 0.0).to_elements()
+
+    assert el.inc == pytest.approx(inc, abs=1e-12)
+    assert el.Omega == 0.0
+    assert el.omega == pytest.approx(0.7, abs=1e-12)
+
+
+def test_circular_orbit_round_trip():
+    # omega is undefined for e = 0; only check the well-defined elements
+    el = Orbit.from_elements(1.0, 1.0, 1.0, 0.0, 0.8, 0.0, 1.2).to_elements()
+
+    assert el.ecc == 0.0
+    assert el.inc == pytest.approx(0.8, abs=1e-12)
+    assert el.Omega == pytest.approx(1.2, abs=1e-12)
+
+
+# ---------- Orbit: vectors built by from_elements ----------
+
+
+def test_new_orbit_is_normalised():
+    orbit = Orbit.from_elements(1.0, 1.0, 1.0, 0.6, 1.0, 0.5, 2.0)
+
+    assert orbit.j @ orbit.j + orbit.e @ orbit.e == pytest.approx(1.0, abs=1e-14)
+    assert orbit.j @ orbit.e == pytest.approx(0.0, abs=1e-14)
+
+
+def test_face_on_orbit_points_along_z():
+    # i = 0, omega = 0, Omega = 0: j along +z, pericentre along +x
+    orbit = Orbit.from_elements(1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0)
+
+    np.testing.assert_allclose(orbit.j, [0.0, 0.0, np.sqrt(1 - 0.25)], atol=1e-15)
+    np.testing.assert_allclose(orbit.e, [0.5, 0.0, 0.0], atol=1e-15)
+
+
+def test_parameters_are_stored():
+    orbit = Orbit.from_elements(2.0, 3.0, 4.0, 0.1, 0.2, 0.3, 0.4)
+
+    assert (orbit.m_in, orbit.m_out, orbit.a) == (2.0, 3.0, 4.0)
+
+
+# ---------- Orbit: validation in __post_init__ ----------
+
+
+def test_accepts_lists_and_converts_to_arrays():
+    orbit = Orbit(1.0, 1.0, 1.0, j=[0, 0, 1], e=[0, 0, 0])
+
+    assert isinstance(orbit.j, np.ndarray)
+    assert isinstance(orbit.e, np.ndarray)
+    assert orbit.j.dtype == np.float64
+    assert orbit.e.dtype == np.float64
+
+
+@pytest.mark.parametrize(
+    "j, e",
+    [
+        ([0, 0, 1], [0.1, 0]),  # e too short
+        ([0, 1], [0, 0, 0]),  # j too short
+        ([0, 0, 1, 0], [0, 0, 0]),  # j too long
+        ([[0, 0, 1]], [0, 0, 0]),  # j has the wrong number of dimensions
+    ],
+)
+def test_rejects_wrong_shape(j, e):
+    with pytest.raises(ValueError, match="3-vector"):
+        Orbit(1.0, 1.0, 1.0, j=j, e=e)
+
+
+@pytest.mark.parametrize("ecc", [1.0, 1.5])
+def test_rejects_unbound_eccentricity(ecc):
+    with pytest.raises(ValueError, match="Eccentricity"):
+        Orbit(1.0, 1.0, 1.0, j=[0, 0, 0], e=[ecc, 0, 0])
+
+
+def test_rejects_non_perpendicular_vectors():
+    with pytest.raises(ValueError, match="perpendicular"):
+        Orbit(1.0, 1.0, 1.0, j=[0, 0, 0.8], e=[0, 0, 0.6])
+
+
+# ---------- System ----------
+
+
+@pytest.fixture
+def triple():
+    inner = Orbit.from_elements(1.0, 0.01, 5.0, 0.1, 1.5, 0.2, 0.3)
+    outer = Orbit.from_elements(1.01, 1.0, 1000.0, 0.5, 0.0, 0.0, 0.0)
+    return inner, outer
+
+
+def test_empty_system():
+    assert len(System()) == 0
+
+
+def test_add_and_index(triple):
+    inner, outer = triple
+    system = System()
+    system.add(inner)
+    system.add(outer)
+
+    assert len(system) == 2
+    assert system[0] is inner
+    assert system[1] is outer
+
+
+def test_systems_do_not_share_orbit_lists(triple):
+    # Guards against a mutable default: each System needs its own list
+    a, b = System(), System()
+    a.add(triple[0])
+
+    assert len(b) == 0
+
+
+def test_state_layout(triple):
+    inner, outer = triple
+    system = System([inner, outer])
+    y = system.state()
+
+    assert y.shape == (12,)
+    np.testing.assert_array_equal(y[0:3], inner.j)
+    np.testing.assert_array_equal(y[3:6], inner.e)
+    np.testing.assert_array_equal(y[6:9], outer.j)
+    np.testing.assert_array_equal(y[9:12], outer.e)
+
+
+def test_add_sorts_orbits_by_semimajor_axis(triple):
+    inner, outer = triple
+    system = System()
+    system.add(outer)
+    system.add(inner)
+
+    assert system[0] is inner
+    assert system[1] is outer
+
+
+def test_constructor_sorts_orbits_by_semimajor_axis(triple):
+    inner, outer = triple
+    system = System([outer, inner])
+
+    assert system[0] is inner
+    assert system[1] is outer
+
+
+def test_constructor_does_not_modify_callers_list(triple):
+    inner, outer = triple
+    orbits = [outer]
+    system = System(orbits)
+    system.add(inner)
+
+    assert orbits == [outer]  # same order, nothing appended
+
+
+# ---------- System: triple validation (_inner_outer) ----------
+
+
+@pytest.mark.parametrize("n_orbits", [0, 1, 3])
+def test_rejects_wrong_number_of_orbits(triple, n_orbits):
+    inner, outer = triple
+    far = Orbit.from_elements(2.01, 1.0, 1e5, 0.1, 0.0, 0.0, 0.0)
+    system = System([inner, outer, far][:n_orbits])
+
+    with pytest.raises(ValueError, match="exactly 2"):
+        system.kozai_timescale()
+    with pytest.raises(ValueError, match="exactly 2"):
+        system.integrate(1.0)
+
+
+def test_rejects_inconsistent_masses(triple):
+    inner, _ = triple
+    wrong_outer = Orbit.from_elements(5.0, 1.0, 1000.0, 0.5, 0.0, 0.0, 0.0)
+    system = System([inner, wrong_outer])
+
+    with pytest.raises(ValueError, match="mass"):
+        system.kozai_timescale()
+    with pytest.raises(ValueError, match="mass"):
+        system.integrate(1.0)
+
+
+# ---------- System: Kozai-Lidov timescale ----------
+
+
+def hd80606(a_out_au=1000.0, e_out=0.5, m_comp_msun=1.1):
+    """HD 80606 from Wu & Murray (2003), Table 1, in CGS."""
+    m_star, m_planet = 1.1 * c.SOLAR_MASS, 7.8 * c.JUPITER_MASS
+    inner = Orbit.from_elements(
+        m_star, m_planet, 5 * c.AU, 0.1, np.radians(85.6), 0.0, 0.0
+    )
+    outer = Orbit.from_elements(
+        m_star + m_planet, m_comp_msun * c.SOLAR_MASS, a_out_au * c.AU, e_out, 0, 0, 0
+    )
+    return System([inner, outer])
+
+
+def test_kozai_timescale_hd80606():
+    # Back of the envelope: P_in = 5^1.5 / sqrt(1.107) yr = 10.62 yr, so 1/n_in = 1.691 yr;
+    # t_K = 1.691 yr * (1.107 / 1.1) * 200^3 * 0.75^1.5 = 8.84 Myr
+    year = 3.156e7  # s
+    assert hd80606().kozai_timescale() / year == pytest.approx(8.84e6, rel=2e-3)
+
+
+def test_kozai_timescale_scalings():
+    base = hd80606().kozai_timescale()
+
+    # t_K ~ a_out^3, ~ (1 - e_out^2)^(3/2), ~ 1 / m_3
+    assert hd80606(a_out_au=2000.0).kozai_timescale() == pytest.approx(8 * base)
+    assert hd80606(e_out=0.0).kozai_timescale() == pytest.approx(base / 0.75**1.5)
+    assert hd80606(m_comp_msun=2.2).kozai_timescale() == pytest.approx(base / 2)
