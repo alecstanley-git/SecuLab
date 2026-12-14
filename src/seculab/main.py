@@ -6,16 +6,19 @@ from seculab.bodies import Orbit, System
 import seculab.constants as c
 
 plt.style.use(["science", "grid"])
+# Match the 11pt body text of the progress reports
+plt.rcParams["font.size"] = 11
 
 """
 IMPLEMENTATION PLAN:
-- [ ] Simplest version of the problem: quadrupole, test particle Kozai-Lidov
+- [x] Simplest version of the problem: quadrupole, test particle Kozai-Lidov
 - [ ] Used a profiler and identified np.cross() as a potential bottleneck - consider rewriting in Numba later
+- [ ] Replicate Wu and Murray 2003 -- but implement full dissipation (petrovich 2015)
 """
 
 
 def main():
-    # HD 80606: star + planet (inner), orbited by a stellar companion (outer)
+    # HD 80606: star + planet (ininer), orbited by a stellar companion (outer)
     m_star, m_planet, m_comp = (
         1.1 * c.SOLAR_MASS,
         7.8 * c.JUPITER_MASS,
@@ -61,7 +64,7 @@ def main():
     inc = np.degrees(np.arccos((n_hat @ j) / np.linalg.norm(j, axis=0)))
 
     # Plotting
-    fig, (ax_e, ax_i) = plt.subplots(2, 1, sharex=True, figsize=(8, 6))
+    fig, (ax_e, ax_i) = plt.subplots(2, 1, sharex=True, figsize=(6.2, 4.2))  # fits the 6.27 in A4 text width
     ax_e.plot(t_myr, ecc)
     ax_e.set_ylabel("$e$")
     ax_i.plot(t_myr, inc)
