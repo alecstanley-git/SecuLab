@@ -2,13 +2,20 @@
 
 import numpy as np
 import pytest
-
-from seculab.bodies import Orbit, System
 from scipy.integrate import solve_ivp
 
-from seculab.secular import octupole, quadrupole, rhs_test_particle
+from seculab import constants as c
+from seculab.bodies import Orbit, PhysicsFlags, System
+from seculab.secular import (
+    octupole_inner,
+    octupole_outer,
+    quadrupole_inner,
+    quadrupole_outer,
+    rhs,
+)
 
 N_HAT = np.array([0.0, 0.0, 1.0])  # outer orbit normal used throughout
+TEST_PARTICLE = PhysicsFlags(include_backreaction=False)
 
 
 def random_state(seed):
@@ -22,6 +29,20 @@ def random_state(seed):
         Omega=rng.uniform(-np.pi, np.pi),
     )
     return orbit.j, orbit.e
+
+
+def random_full_state(seed):
+    """Random y = [j_in, e_in, j_out, e_out], both orbits physical, any orientation."""
+    j_in, e_in = random_state(seed)
+    rng = np.random.default_rng(500 + seed)
+    outer = Orbit.from_elements(
+        1.0, 1.0, 1.0,
+        ecc=rng.uniform(0.05, 0.9),
+        inc=rng.uniform(0.0, np.pi),
+        omega=rng.uniform(-np.pi, np.pi),
+        Omega=rng.uniform(-np.pi, np.pi),
+    )
+    return np.concatenate([j_in, e_in, outer.j, outer.e])
 
 
 def energy(j, e, n_hat=N_HAT):
@@ -47,6 +68,42 @@ def total_energy(j, e, eps, n_hat=N_HAT):
     return energy(j, e, n_hat) + 75 / 8 * phi_oct
 
 
+def potential(y, mu_oct):
+    """
+    Full double-averaged potential of both orbits, as a function of the 12-vector y.
+    The j_out powers carry the t_K and eps_vec dependence on the outer orbit, so this
+    is conserved by the back-reaction equations for any L ratio (up to a constant factor).
+    """
+    j_in, e_in, j_out, e_out = y[:3], y[3:6], y[6:9], y[9:]
+    jnorm_out = np.linalg.norm(j_out)
+    n_hat = j_out / jnorm_out
+    j_n, e_n, e_e = j_in @ n_hat, e_in @ n_hat, e_in @ e_in
+
+    phi_quad = -(1 / 8) * (1 - 6 * e_e - 3 * j_n**2 + 15 * e_n**2) / jnorm_out**3
+    A = 1.6 * e_e - 0.2 - 7 * e_n**2 + j_n**2
+    phi_oct = (
+        -(75 / 64)
+        * mu_oct
+        * ((e_in @ e_out) * A + 2 * e_n * (j_in @ e_out) * j_n)
+        / jnorm_out**5
+    )
+    return phi_quad + phi_oct
+
+
+def gradient(f, y, h=1e-7):
+    """Central-difference gradient, accurate to ~1e-9 relative."""
+    eye = np.eye(len(y))
+    return np.array([(f(y + h * d) - f(y - h * d)) / (2 * h) for d in eye])
+
+
+def rhs_fixed_outer(tau, y, n_hat, eps_vec):
+    """Independent reference for the test-particle limit: inner orbit only, outer frozen."""
+    j, e = y[:3], y[3:]
+    dj_q, de_q = quadrupole_inner(j, e, n_hat)
+    dj_o, de_o = octupole_inner(j, e, n_hat, eps_vec)
+    return np.concatenate([dj_q + dj_o, de_q + de_o])
+
+
 def triple(ecc, inc, omega=np.pi / 2):
     """Test-particle triple with the outer orbit in the reference plane."""
     inner = Orbit.from_elements(1.0, 1e-3, 1.0, ecc, inc, omega, 0.0)
@@ -54,12 +111,12 @@ def triple(ecc, inc, omega=np.pi / 2):
     return System([inner, outer])
 
 
-# ---------- quadrupole(): instantaneous rates ----------
+# ---------- quadrupole_inner(): instantaneous rates ----------
 # Each invariant I(j, e) is conserved iff dI/dtau = grad(I) . (dj, de) = 0 everywhere.
 
 
 def test_rates_are_3_vectors():
-    dj, de = quadrupole(*random_state(0), N_HAT)
+    dj, de = quadrupole_inner(*random_state(0), N_HAT)
 
     assert dj.shape == (3,)
     assert de.shape == (3,)
@@ -68,7 +125,7 @@ def test_rates_are_3_vectors():
 @pytest.mark.parametrize("seed", range(20))
 def test_rates_preserve_invariants(seed):
     j, e = random_state(seed)
-    dj, de = quadrupole(j, e, N_HAT)
+    dj, de = quadrupole_inner(j, e, N_HAT)
 
     assert j @ dj + e @ de == pytest.approx(0.0, abs=1e-14)  # |j|^2 + |e|^2
     assert dj @ e + j @ de == pytest.approx(0.0, abs=1e-14)  # j . e
@@ -82,22 +139,200 @@ def test_rates_preserve_invariants(seed):
 def test_circular_orbit_is_a_fixed_point(inc):
     # e = 0 stays exactly 0; any growth needs a seed eccentricity
     j = np.array([0.0, -np.sin(inc), np.cos(inc)])
-    _, de = quadrupole(j, np.zeros(3), N_HAT)
+    _, de = quadrupole_inner(j, np.zeros(3), N_HAT)
 
     np.testing.assert_array_equal(de, 0.0)
 
 
-def test_rhs_is_quadrupole_plus_octupole_in_state_order():
-    j, e = random_state(1)
-    eps = random_eps(1)
-    dj_q, de_q = quadrupole(j, e, N_HAT)
-    dj_o, de_o = octupole(j, e, N_HAT, eps)
-    dy = rhs_test_particle(0.0, np.concatenate([j, e]), N_HAT, eps)
-
-    np.testing.assert_allclose(dy, np.concatenate([dj_q + dj_o, de_q + de_o]), atol=1e-15)
+# ---------- rhs(): assembly and the test-particle limit ----------
 
 
-# ---------- System.integrate(): full trajectories ----------
+def fixed_outer_state(seed, e_out=0.5, mu_oct=0.04):
+    """y with a random inner orbit and an outer orbit whose normal is N_HAT."""
+    j, e = random_state(seed)
+    jnorm_out = np.sqrt(1 - e_out**2)
+    E = e_out * np.array([np.cos(0.3), np.sin(0.3), 0.0])
+    y = np.concatenate([j, e, jnorm_out * N_HAT, E])
+    eps = mu_oct * E / jnorm_out**2
+    return y, eps, jnorm_out
+
+
+def test_rhs_inner_block_is_quadrupole_plus_octupole():
+    y, eps, jnorm_out = fixed_outer_state(1)
+    j, e = y[:3], y[3:6]
+    dj_q, de_q = quadrupole_inner(j, e, N_HAT)
+    dj_o, de_o = octupole_inner(j, e, N_HAT, eps)
+
+    # jout0_cubed = jnorm_out^3 means s = 1: the outer orbit is still at its initial e_out
+    dy = rhs(0.0, y, 0.0, 0.04, jnorm_out**3)
+
+    assert dy.shape == (12,)
+    np.testing.assert_allclose(dy[:6], np.concatenate([dj_q + dj_o, de_q + de_o]), atol=1e-15)
+
+
+def test_rhs_zero_ratio_freezes_outer_orbit():
+    y, _, jnorm_out = fixed_outer_state(2)
+    dy = rhs(0.0, y, 0.0, 0.04, jnorm_out**3)
+
+    np.testing.assert_array_equal(dy[6:], 0.0)
+
+
+def test_rhs_rescales_rates_by_current_outer_timescale():
+    # The t_K defining tau has (1 - e_out,0^2)^(3/2) frozen in; the torque scales as 1/j_out^3,
+    # so every rate is multiplied by s = (j_out,0 / j_out)^3
+    y = random_full_state(3)
+    jnorm_out = np.linalg.norm(y[6:9])
+    reference = rhs(0.0, y, 0.3, 0.05, jnorm_out**3)  # s = 1
+    rescaled = rhs(0.0, y, 0.3, 0.05, 0.2)  # s = 0.2 / jnorm_out^3
+
+    np.testing.assert_allclose(rescaled, reference * 0.2 / jnorm_out**3, rtol=1e-13)
+
+
+def test_octupole_switches_off_with_zero_mu_oct():
+    y = random_full_state(4)
+    j_in, e_in, j_out, e_out = y[:3], y[3:6], y[6:9], y[9:]
+    n_hat = j_out / np.linalg.norm(j_out)
+    dy = rhs(0.0, y, 0.0, 0.0, 1.0)
+    dj, de = quadrupole_inner(j_in, e_in, n_hat)
+    s = 1.0 / np.linalg.norm(j_out) ** 3
+
+    np.testing.assert_allclose(dy[:6], s * np.concatenate([dj, de]), atol=1e-15)
+    np.testing.assert_array_equal(octupole_outer(j_in, e_in, n_hat, e_out, 0 * e_out, 0.0), 0.0)
+
+
+# ---------- back-reaction: instantaneous rates ----------
+
+
+def test_outer_rates_are_3_vectors():
+    y = random_full_state(0)
+    j_in, e_in, j_out, e_out = y[:3], y[3:6], y[6:9], y[9:]
+    n_hat = j_out / np.linalg.norm(j_out)
+
+    assert quadrupole_outer(j_in, e_in, n_hat, e_out).shape == (3,)
+    assert octupole_outer(j_in, e_in, n_hat, e_out, 0.05 * e_out, 0.05).shape == (3,)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_backreaction_preserves_constraints_of_both_orbits(seed):
+    y = random_full_state(seed)
+    dy = rhs(0.0, y, 0.7, 0.05, 0.6)
+
+    for k in (0, 6):  # inner block, outer block
+        j, e, dj, de = y[k : k + 3], y[k + 3 : k + 6], dy[k : k + 3], dy[k + 3 : k + 6]
+        assert j @ dj + e @ de == pytest.approx(0.0, abs=1e-13)  # |j|^2 + |e|^2
+        assert dj @ e + j @ de == pytest.approx(0.0, abs=1e-13)  # j . e
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_backreaction_conserves_total_angular_momentum(seed):
+    # L_in j_in + L_out j_out is constant, i.e. dj_out = -(L_in / L_out) dj_in.
+    # When dissipation is added this must still only use the interaction torques.
+    y = random_full_state(seed)
+    ratio = 0.37
+    dy = rhs(0.0, y, ratio, 0.05, 0.8)
+
+    np.testing.assert_allclose(dy[0:3] * ratio + dy[6:9], 0.0, atol=1e-15)
+
+
+@pytest.mark.parametrize("seed", range(10))
+@pytest.mark.parametrize("mu_oct", [0.0, 0.05])
+def test_backreaction_conserves_potential(seed, mu_oct):
+    # The decisive check of the outer eccentricity equations: grad(Phi) . dy/dtau = 0.
+    # This is what fails for Evgeni's octupole de_B (seculab_main.py lines 1032-1044).
+    y = random_full_state(seed)
+    ratio = np.random.default_rng(seed).uniform(0.05, 2.0)
+    dy = rhs(0.0, y, ratio, mu_oct, 0.8)
+    grad = gradient(lambda x: potential(x, mu_oct), y)
+
+    assert grad @ dy == pytest.approx(0.0, abs=1e-7 * np.linalg.norm(grad) * np.linalg.norm(dy))
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_quadrupole_backreaction_conserves_outer_eccentricity(seed):
+    # Every term of quadrupole_outer is (vector) x e_out, so |e_out| is constant at quadrupole order
+    y = random_full_state(seed)
+    j_in, e_in, j_out, e_out = y[:3], y[3:6], y[6:9], y[9:]
+    de_out = quadrupole_outer(j_in, e_in, j_out / np.linalg.norm(j_out), e_out)
+
+    assert e_out @ de_out == pytest.approx(0.0, abs=1e-15)
+
+
+def test_backreaction_is_linear_in_ratio():
+    y = random_full_state(5)
+    dy1 = rhs(0.0, y, 0.1, 0.05, 0.8)
+    dy2 = rhs(0.0, y, 0.3, 0.05, 0.8)
+
+    np.testing.assert_array_equal(dy1[:6], dy2[:6])  # inner rates don't depend on L ratio
+    np.testing.assert_allclose(dy2[6:], 3 * dy1[6:], rtol=1e-13)
+
+
+# ---------- back-reaction: comparison with Evgeni's code ----------
+
+
+def evgeni_rates(monkeypatch, system):
+    """
+    Evgeni's dy/dt with everything but the quadrupole, octupole and back-reaction
+    switched off, converted to dy/dtau by multiplying by t_K.
+    """
+    sl = pytest.importorskip("evgeni.seculab_main")
+    for flag in [
+        "galactic_tide_flag", "quad_flag", "conservative_extra_forces_flag", "GW_flag",
+        "single_averaging_flag", "diss_tides_flag", "dynamical_variables_flag",
+        "stopping_roche_limit_flag", "stopping_MA_stability_flag", "stopping_rs_flag",
+        "stopping_rlo_flag", "stopping_user_defined_flag",
+    ]:
+        monkeypatch.setattr(sl, flag, False)
+    # Octupole must stay on: with it off, back-reaction raises UnboundLocalError there
+    monkeypatch.setattr(sl, "octupole_flag", True)
+    monkeypatch.setattr(sl, "backreaction_flag", True)
+
+    inner, outer = system[0], system[1]
+    dydt = sl.evolve_binaries_quad(
+        system.state(), 0.0, 0.0, 0.0, 1.0,
+        inner.m_in, inner.m_out, outer.m_out, 1e-10 * c.SOLAR_MASS,
+        inner.a, outer.a, 1e10 * c.AU, 0.01,
+        1.0, 0.0, 1.0, 0.0, 1.0, 1.0,  # radii, apsidal constants, viscous times: unused here
+    )
+    return np.asarray(dydt, dtype=float) * system.kozai_timescale()
+
+
+def our_rates(system):
+    inner, outer = system[0], system[1]
+    ratio = inner.ang_momentum_circ() / outer.ang_momentum_circ()
+    mu_oct = (inner.m_in - inner.m_out) / (inner.m_in + inner.m_out) * inner.a / outer.a
+    jout0_cubed = (1 - np.linalg.norm(outer.e) ** 2) ** 1.5
+    return rhs(0.0, system.state(), ratio, mu_oct, jout0_cubed)
+
+
+def comparison_triple(m1, m2):
+    msun = c.SOLAR_MASS
+    inner = Orbit.from_elements(m1 * msun, m2 * msun, 3 * c.AU, 0.3, np.radians(70), 0.4, 0.2)
+    outer = Orbit.from_elements(
+        (m1 + m2) * msun, 0.9 * msun, 40 * c.AU, 0.4, np.radians(10), 1.1, 2.0
+    )
+    return System([inner, outer])
+
+
+def test_matches_evgeni_for_equal_mass_inner_binary(monkeypatch):
+    # m1 = m2 switches the octupole off, so the faulty octupole de_B terms drop out
+    # and all 12 rates (quadrupole + quadrupole back-reaction) must agree
+    system = comparison_triple(0.6, 0.6)
+
+    np.testing.assert_allclose(
+        our_rates(system), evgeni_rates(monkeypatch, system), rtol=1e-10, atol=1e-14
+    )
+
+
+def test_matches_evgeni_except_octupole_outer_eccentricity(monkeypatch):
+    # With an octupole, the inner rates and dj_out agree. de_out does not, because
+    # Evgeni's octupole de_B mixes unit and normalised j (see the potential test above)
+    system = comparison_triple(1.0, 0.3)
+    ours, evgeni = our_rates(system), evgeni_rates(monkeypatch, system)
+
+    np.testing.assert_allclose(ours[:9], evgeni[:9], rtol=1e-10, atol=1e-14)
+
+
+# ---------- System.integrate(): full trajectories, test-particle limit ----------
 
 
 def test_integrate_output_layout():
@@ -105,17 +340,17 @@ def test_integrate_output_layout():
     t, y = system.integrate(5.0, n_out=101)
 
     assert t.shape == (101,)
-    assert y.shape == (6, 101)
+    assert y.shape == (12, 101)
     assert t[0] == 0.0
     assert t[-1] == pytest.approx(5.0)
-    np.testing.assert_array_equal(y[:, 0], system.state()[:6])
+    np.testing.assert_array_equal(y[:, 0], system.state())
 
 
 def test_integration_conserves_invariants():
     # HD 80606-like: high inclination, so e reaches ~0.995 and stresses the integrator
     system = triple(0.1, np.radians(85.6), omega=0.0)
-    t, y = system.integrate(50.0, n_out=5000)
-    j, e = y[:3], y[3:]
+    t, y = system.integrate(50.0, n_out=5000, opts=TEST_PARTICLE)
+    j, e = y[:3], y[3:6]
 
     norm = np.sum(j * j, axis=0) + np.sum(e * e, axis=0)
     dot = np.sum(j * e, axis=0)
@@ -132,8 +367,8 @@ def test_integration_conserves_invariants():
 def test_maximum_eccentricity_matches_analytic(inc_deg):
     # For e_0 -> 0: e_max = sqrt(1 - (5/3) cos^2 i_0)  (e.g. Naoz 2016, eq. 4)
     inc = np.radians(inc_deg)
-    t, y = triple(1e-3, inc).integrate(40.0, n_out=20_000)
-    e_max = np.linalg.norm(y[3:], axis=0).max()
+    t, y = triple(1e-3, inc).integrate(40.0, n_out=20_000, opts=TEST_PARTICLE)
+    e_max = np.linalg.norm(y[3:6], axis=0).max()
 
     assert e_max == pytest.approx(np.sqrt(1 - 5 / 3 * np.cos(inc) ** 2), abs=2e-3)
 
@@ -141,16 +376,23 @@ def test_maximum_eccentricity_matches_analytic(inc_deg):
 @pytest.mark.parametrize("inc_deg", [10, 30, 38])
 def test_no_eccentricity_growth_below_critical_inclination(inc_deg):
     # Below arccos(sqrt(3/5)) = 39.2 deg the circular orbit is stable
-    t, y = triple(1e-3, np.radians(inc_deg)).integrate(40.0, n_out=2000)
+    t, y = triple(1e-3, np.radians(inc_deg)).integrate(40.0, n_out=2000, opts=TEST_PARTICLE)
 
-    assert np.linalg.norm(y[3:], axis=0).max() < 0.01
+    assert np.linalg.norm(y[3:6], axis=0).max() < 0.01
 
 
-# ---------- octupole(): instantaneous rates ----------
+def test_no_backreaction_freezes_outer_orbit():
+    system = triple(0.1, np.radians(70))
+    _, y = system.integrate(20.0, n_out=200, opts=TEST_PARTICLE)
+
+    np.testing.assert_array_equal(y[6:], np.tile(system.state()[6:, None], (1, 200)))
+
+
+# ---------- octupole_inner(): instantaneous rates ----------
 
 
 def test_octupole_vanishes_for_zero_eps():
-    dj, de = octupole(*random_state(2), N_HAT, np.zeros(3))
+    dj, de = octupole_inner(*random_state(2), N_HAT, np.zeros(3))
 
     np.testing.assert_array_equal(dj, 0.0)
     np.testing.assert_array_equal(de, 0.0)
@@ -159,8 +401,8 @@ def test_octupole_vanishes_for_zero_eps():
 def test_octupole_is_linear_in_eps():
     j, e = random_state(3)
     eps = random_eps(3)
-    dj1, de1 = octupole(j, e, N_HAT, eps)
-    dj2, de2 = octupole(j, e, N_HAT, 2 * eps)
+    dj1, de1 = octupole_inner(j, e, N_HAT, eps)
+    dj2, de2 = octupole_inner(j, e, N_HAT, 2 * eps)
 
     np.testing.assert_allclose(dj2, 2 * dj1, atol=1e-15)
     np.testing.assert_allclose(de2, 2 * de1, atol=1e-15)
@@ -170,8 +412,8 @@ def test_octupole_is_linear_in_eps():
 def test_octupole_rates_preserve_invariants(seed):
     j, e = random_state(seed)
     eps = random_eps(seed)
-    dj_q, de_q = quadrupole(j, e, N_HAT)
-    dj_o, de_o = octupole(j, e, N_HAT, eps)
+    dj_q, de_q = quadrupole_inner(j, e, N_HAT)
+    dj_o, de_o = octupole_inner(j, e, N_HAT, eps)
     dj, de = dj_q + dj_o, de_q + de_o
 
     assert j @ dj_o + e @ de_o == pytest.approx(0.0, abs=1e-15)  # |j|^2 + |e|^2
@@ -189,7 +431,7 @@ def test_octupole_rates_preserve_invariants(seed):
 def test_octupole_breaks_jz_conservation():
     # The octupole potential is not axisymmetric, so the torque has a component along n_hat
     j, e = random_state(4)
-    dj, _ = octupole(j, e, N_HAT, random_eps(4))
+    dj, _ = octupole_inner(j, e, N_HAT, random_eps(4))
 
     assert abs(dj @ N_HAT) > 1e-4
 
@@ -216,37 +458,51 @@ def test_integrate_builds_lml15_octupole_vector():
     expected_eps = (1.0 - 0.3) / 1.3 * (1.0 / 15.0) * outer.e / (1 - 0.6**2)
     tau = np.linspace(0.0, 5.0, 11)
     ref = solve_ivp(
-        rhs_test_particle, (0.0, 5.0), system.state()[:6], args=(N_HAT, expected_eps),
+        rhs_fixed_outer, (0.0, 5.0), system.state()[:6], args=(N_HAT, expected_eps),
         method="DOP853", rtol=1e-10, atol=1e-12, t_eval=tau,
     )
-    _, y = system.integrate(5.0, n_out=11)
+    _, y = system.integrate(5.0, n_out=11, opts=TEST_PARTICLE)
 
-    np.testing.assert_allclose(y, ref.y, atol=1e-9)
+    np.testing.assert_allclose(y[:6], ref.y, atol=1e-9)
 
 
 def test_equal_mass_inner_binary_has_no_octupole():
     # (m0 - m1) = 0 switches the octupole off even with an eccentric outer orbit
     inner = Orbit.from_elements(1.0, 1.0, 1.0, 0.1, np.radians(80), 0.0, 0.0)
     outer = Orbit.from_elements(2.0, 0.5, 20.0, 0.5, 0.0, 0.0, 0.0)
-    _, y = System([inner, outer]).integrate(30.0, n_out=500)
+    _, y = System([inner, outer]).integrate(30.0, n_out=500, opts=TEST_PARTICLE)
 
     assert np.abs(y[2] - y[2, 0]).max() < 1e-9  # j_z conserved
+
+
+def test_include_octupole_flag_switches_octupole_off():
+    # Unequal masses and eccentric outer orbit, so only the flag can remove the octupole
+    inner = Orbit.from_elements(1.0, 0.3, 1.0, 0.1, np.radians(80), 0.0, 0.0)
+    outer = Orbit.from_elements(1.3, 0.8, 15.0, 0.6, 0.0, 1.0, 0.0)
+    system = System([inner, outer])
+    no_oct = PhysicsFlags(include_octupole=False, include_backreaction=False)
+
+    _, y_off = system.integrate(30.0, n_out=500, opts=no_oct)
+    _, y_on = system.integrate(30.0, n_out=500, opts=TEST_PARTICLE)
+
+    assert np.abs(y_off[2] - y_off[2, 0]).max() < 1e-9  # j_z conserved without octupole
+    assert np.abs(y_on[2] - y_on[2, 0]).max() > 1e-4  # and broken with it
 
 
 def test_octupole_flips_orbit():
     # eps = 0.01 at i0 = 85 deg flips through 90 deg (prograde -> retrograde) near tau ~ 51
     # and drives e beyond the quadrupole limit sqrt(1 - 5/3 cos^2 85) = 0.9937
-    _, y = octupole_triple(0.01, 85).integrate(100.0, n_out=20_000)
+    _, y = octupole_triple(0.01, 85).integrate(100.0, n_out=20_000, opts=TEST_PARTICLE)
 
     assert y[2, 0] > 0 and y[2].min() < 0
-    assert np.linalg.norm(y[3:], axis=0).max() > 0.999
+    assert np.linalg.norm(y[3:6], axis=0).max() > 0.999
 
 
 def test_integration_with_octupole_conserves_invariants():
     system = octupole_triple(0.01, 85)
     eps = 0.01 * np.array([1.0, 0.0, 0.0])  # outer pericentre along x
-    _, y = system.integrate(100.0, n_out=5000)
-    j, e = y[:3], y[3:]
+    _, y = system.integrate(100.0, n_out=5000, opts=TEST_PARTICLE)
+    j, e = y[:3], y[3:6]
 
     norm = np.sum(j * j, axis=0) + np.sum(e * e, axis=0)
     dot = np.sum(j * e, axis=0)
@@ -255,3 +511,79 @@ def test_integration_with_octupole_conserves_invariants():
     assert np.abs(norm - 1).max() < 1e-8
     assert np.abs(dot).max() < 1e-8
     assert np.abs(E - E[0]).max() < 1e-7
+
+
+# ---------- back-reaction through System.integrate() ----------
+
+
+def comparable_mass_triple():
+    """L_in / L_out ~ 0.1 and an octupole, so the outer orbit visibly evolves."""
+    msun = c.SOLAR_MASS
+    inner = Orbit.from_elements(1.0 * msun, 0.4 * msun, 5 * c.AU, 0.1, np.radians(80), 0.3, 0.0)
+    outer = Orbit.from_elements(1.4 * msun, 1.0 * msun, 60 * c.AU, 0.5, 0.0, 0.0, 0.0)
+    return System([inner, outer])
+
+
+@pytest.fixture(scope="module")
+def backreaction_run():
+    system = comparable_mass_triple()
+    _, y = system.integrate(100.0, n_out=2000)
+    return system, y
+
+
+def test_integrate_passes_expected_parameters_to_rhs():
+    system = comparable_mass_triple()
+    inner, outer = system[0], system[1]
+    ratio = inner.ang_momentum_circ() / outer.ang_momentum_circ()
+    mu_oct = 0.6 / 1.4 * 5 / 60
+    tau = np.linspace(0.0, 5.0, 11)
+    ref = solve_ivp(
+        rhs, (0.0, 5.0), system.state(), args=(ratio, mu_oct, 0.75**1.5),
+        method="DOP853", rtol=1e-10, atol=1e-12, t_eval=tau,
+    )
+    _, y = system.integrate(5.0, n_out=11)
+
+    np.testing.assert_allclose(y, ref.y, atol=1e-9)
+
+
+def test_backreaction_integration_conserves_total_angular_momentum(backreaction_run):
+    system, y = backreaction_run
+    L_total = system[0].ang_momentum_circ() * y[:3] + system[1].ang_momentum_circ() * y[6:9]
+    drift = np.linalg.norm(L_total - L_total[:, [0]], axis=0).max()
+
+    assert drift / np.linalg.norm(L_total[:, 0]) < 1e-10
+
+
+def test_backreaction_integration_preserves_constraints(backreaction_run):
+    _, y = backreaction_run
+    for k in (0, 6):
+        j, e = y[k : k + 3], y[k + 3 : k + 6]
+        assert np.abs(np.sum(j * j, axis=0) + np.sum(e * e, axis=0) - 1).max() < 1e-8
+        assert np.abs(np.sum(j * e, axis=0)).max() < 1e-8
+
+
+def test_backreaction_integration_conserves_potential(backreaction_run):
+    system, y = backreaction_run
+    mu_oct = 0.6 / 1.4 * 5 / 60
+    phi = np.array([potential(y[:, k], mu_oct) for k in range(y.shape[1])])
+
+    assert np.abs(phi - phi[0]).max() / abs(phi[0]) < 1e-8
+
+
+def test_backreaction_moves_outer_orbit(backreaction_run):
+    _, y = backreaction_run
+    ecc_out = np.linalg.norm(y[9:], axis=0)
+    n_hat = y[6:9] / np.linalg.norm(y[6:9], axis=0)
+
+    assert np.ptp(ecc_out) > 1e-2  # the octupole exchanges e_out
+    assert np.arccos(np.clip(n_hat[:, 0] @ n_hat, -1, 1)).max() > 1e-2  # and the plane precesses
+
+
+def test_quadrupole_backreaction_keeps_outer_eccentricity_constant():
+    system = comparable_mass_triple()
+    _, y = system.integrate(50.0, n_out=1000, opts=PhysicsFlags(include_octupole=False))
+    ecc_out = np.linalg.norm(y[9:], axis=0)
+    n_hat = y[6:9] / np.linalg.norm(y[6:9], axis=0)
+
+    assert np.ptp(ecc_out) < 1e-10
+    assert np.arccos(np.clip(n_hat[:, 0] @ n_hat, -1, 1)).max() > 1e-2  # outer orbit still moves

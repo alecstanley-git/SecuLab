@@ -238,3 +238,33 @@ def test_kozai_timescale_scalings():
     assert hd80606(a_out_au=2000.0).kozai_timescale() == pytest.approx(8 * base)
     assert hd80606(e_out=0.0).kozai_timescale() == pytest.approx(base / 0.75**1.5)
     assert hd80606(m_comp_msun=2.2).kozai_timescale() == pytest.approx(base / 2)
+
+
+# ---------- Orbit: circular angular momentum ----------
+
+
+def test_ang_momentum_circ_earth():
+    # Earth's orbital angular momentum is ~2.66e40 kg m^2/s = 2.66e47 g cm^2/s
+    earth = Orbit.from_elements(c.SOLAR_MASS, 5.972e27, c.AU, 0.0167, 0.0, 0.0, 0.0)
+
+    assert earth.ang_momentum_circ() == pytest.approx(2.66e47, rel=5e-3)
+
+
+def test_ang_momentum_circ_formula_and_scalings():
+    orbit = Orbit.from_elements(2.0, 0.5, 9.0, 0.3, 0.4, 0.0, 0.0)
+    mu, m_tot = 2.0 * 0.5 / 2.5, 2.5
+
+    assert orbit.ang_momentum_circ() == pytest.approx(mu * np.sqrt(c.G * m_tot * 9.0))
+    # L ~ sqrt(a), and depends on the masses only, not on e
+    wider = Orbit.from_elements(2.0, 0.5, 36.0, 0.3, 0.4, 0.0, 0.0)
+    circular = Orbit.from_elements(2.0, 0.5, 9.0, 0.0, 0.4, 0.0, 0.0)
+    assert wider.ang_momentum_circ() == pytest.approx(2 * orbit.ang_momentum_circ())
+    assert circular.ang_momentum_circ() == pytest.approx(orbit.ang_momentum_circ())
+
+
+def test_physical_angular_momentum_is_ang_momentum_circ_times_j():
+    # |L| = mu sqrt(G M a (1 - e^2)) for a Keplerian orbit
+    orbit = Orbit.from_elements(2.0, 0.5, 9.0, 0.6, 0.4, 0.0, 0.0)
+    L_kepler = 0.4 * np.sqrt(c.G * 2.5 * 9.0 * (1 - 0.6**2))
+
+    assert orbit.ang_momentum_circ() * np.linalg.norm(orbit.j) == pytest.approx(L_kepler)

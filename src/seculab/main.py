@@ -62,7 +62,9 @@ def main():
 
     # Mutual inclination, angle between inner j and outer orbit's normal
     n_hat = j_out / np.linalg.norm(j_out, axis=0)
-    inc = np.degrees(np.arccos((n_hat @ j_in) / np.linalg.norm(j_in, axis=0)))
+    inc = np.degrees(
+        np.arccos(np.sum(n_hat * j_in, axis=0) / np.linalg.norm(j_in, axis=0))
+    )
 
     # Plotting
     fig, (ax_e, ax_i) = plt.subplots(
