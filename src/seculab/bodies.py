@@ -6,7 +6,7 @@ from numpy.typing import NDArray
 from scipy.integrate import solve_ivp
 
 from seculab.constants import G
-from seculab.secular import rhs_test_particle
+from seculab.secular import rhs
 
 
 class Elements(NamedTuple):
@@ -20,6 +20,7 @@ class Elements(NamedTuple):
 @dataclass
 class PhysicsFlags:
     include_octupole: bool = True
+    include_backreaction: bool = True
 
 
 @dataclass
@@ -119,6 +120,15 @@ class Orbit:
 
         return Elements(float(a), float(ecc), float(inc), float(omega), float(Omega))
 
+    def ang_momentum_circ(self) -> float:
+        """
+        Get the angular momentum of a circular orbit with this semimajor axis.
+        Then the physical angular momentum is j * ang_momentum_circ.
+        """
+        m_tot = self.m_in + self.m_out
+        mu = self.m_in * self.m_out / m_tot
+        return mu * np.sqrt(G * m_tot * self.a)
+
 
 @dataclass
 class System:
@@ -151,16 +161,21 @@ class System:
         return np.concatenate([np.concatenate([o.j, o.e]) for o in self.orbits])
 
     def kozai_timescale(self) -> float:
-        """Quadrupole secular timescale t_K [s]"""
+        """Quadrupole secular timescale t_K [s], evaluated only at the initial state e_out to define tau"""
         inner, outer = self._inner_outer()
 
         m_bin = inner.m_in + inner.m_out
         m_3 = outer.m_out
-        e_out = np.linalg.norm(outer.e)
+        ecc_out = np.linalg.norm(outer.e)
 
         n_in = np.sqrt(G * m_bin / inner.a**3)
+
         return (
-            (1 / n_in) * m_bin / m_3 * (outer.a / inner.a) ** 3 * (1 - e_out**2) ** 1.5
+            (1 / n_in)
+            * m_bin
+            / m_3
+            * (outer.a / inner.a) ** 3
+            * (1 - ecc_out**2) ** 1.5
         )
 
     def _inner_outer(self) -> tuple[Orbit, Orbit]:
@@ -201,26 +216,29 @@ class System:
         # wasteful computation time for no reason
         # --- start repeated calcs ---
 
-        # Quadrupole normal
-        n_hat = outer.j / np.linalg.norm(outer.j)
+        ang_momentum_ratio = (
+            inner.ang_momentum_circ() / outer.ang_momentum_circ()
+            if opts.include_backreaction
+            else 0.0
+        )
 
-        # Magnitude of outer eccentricity
-        e_out = np.linalg.norm(outer.e)
-
-        # Octupole strength
         mass_factor = (inner.m_in - inner.m_out) / (inner.m_in + inner.m_out)
-        eps_vec = mass_factor * (inner.a / outer.a) * outer.e / (1 - e_out**2)
+        mu_oct = mass_factor * inner.a / outer.a if opts.include_octupole else 0.0
+
+        # Compute the initial outer-orbit factor for t_K
+        ecc_out = np.linalg.norm(outer.e)
+        jout0_cubed = (1 - ecc_out**2) ** 1.5
 
         # --- end repeated calcs ---
 
         # The initial condition is whatever state the orbit is currently in
-        y0 = np.concatenate([inner.j, inner.e])
+        y0 = self.state()
 
         sol = solve_ivp(
-            rhs_test_particle,
+            rhs,
             (0.0, tau_end),
             y0,
-            args=(n_hat, eps_vec),
+            args=(ang_momentum_ratio, mu_oct, jout0_cubed),
             method="DOP853",
             rtol=1e-10,
             atol=1e-12,

@@ -56,15 +56,18 @@ def main():
     t_myr = tau * system.kozai_timescale() / c.MYR
 
     # Unpack the integrated state
-    j, e = y[:3], y[3:]
-    ecc = np.linalg.norm(e, axis=0)
+    j_in, e_in = y[:3], y[3:6]
+    j_out = y[6:9]
+    ecc = np.linalg.norm(e_in, axis=0)
 
     # Mutual inclination, angle between inner j and outer orbit's normal
-    n_hat = system[1].j / np.linalg.norm(system[1].j)
-    inc = np.degrees(np.arccos((n_hat @ j) / np.linalg.norm(j, axis=0)))
+    n_hat = j_out / np.linalg.norm(j_out, axis=0)
+    inc = np.degrees(np.arccos((n_hat @ j_in) / np.linalg.norm(j_in, axis=0)))
 
     # Plotting
-    fig, (ax_e, ax_i) = plt.subplots(2, 1, sharex=True, figsize=(6.2, 4.2))  # fits the 6.27 in A4 text width
+    fig, (ax_e, ax_i) = plt.subplots(
+        2, 1, sharex=True, figsize=(6.2, 4.2)
+    )  # fits the 6.27 in A4 text width
     ax_e.plot(t_myr, ecc)
     ax_e.set_ylabel("$e$")
     ax_i.plot(t_myr, inc)

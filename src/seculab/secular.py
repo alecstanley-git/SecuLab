@@ -6,8 +6,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 
-def quadrupole(
-    j: NDArray[np.float64], e: NDArray[np.float64], n_hat: NDArray[np.float64]
+def quadrupole_inner(
+    j_in: NDArray[np.float64], e_in: NDArray[np.float64], n_hat: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """
     The quadrupole Kozai-Lidov torque;
@@ -15,20 +15,43 @@ def quadrupole(
     n_hat is the unit normal of the perturbing outer orbit
     """
 
-    jn = j @ n_hat  # dot(cos(i_mut), sqrt(1-e^2))
-    en = e @ n_hat  # component of e out of the outer orbit's plane
+    j_n = j_in @ n_hat  # dot(cos(i_mut), sqrt(1-e^2))
+    e_n = e_in @ n_hat  # component of e out of the outer orbit's plane
 
-    dj = 0.75 * (jn * np.cross(j, n_hat) - 5 * en * np.cross(e, n_hat))
-    de = 0.75 * (
-        jn * np.cross(e, n_hat) + 2 * np.cross(j, e) - 5 * en * np.cross(j, n_hat)
+    dj_in = 0.75 * (j_n * np.cross(j_in, n_hat) - 5 * e_n * np.cross(e_in, n_hat))
+    de_in = 0.75 * (
+        j_n * np.cross(e_in, n_hat)
+        + 2 * np.cross(j_in, e_in)
+        - 5 * e_n * np.cross(j_in, n_hat)
     )
 
-    return dj, de
+    return dj_in, de_in
 
 
-def octupole(
-    j: NDArray[np.float64],
-    e: NDArray[np.float64],
+def quadrupole_outer(
+    j_in: NDArray[np.float64],
+    e_in: NDArray[np.float64],
+    n_hat: NDArray[np.float64],
+    e_out: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """
+    Quadrupole back reaction on just the outer eccentricity vector e_out.
+    Returns only the bracketed term. The full rate is ang_momentum_ratio * s / jnorm_out * this
+    """
+    j_n = j_in @ n_hat
+    e_n = e_in @ n_hat
+    e_e = e_in @ e_in
+
+    return -0.75 * (
+        j_n * np.cross(j_in, e_out)
+        - 5 * e_n * np.cross(e_in, e_out)
+        + (0.5 - 3 * e_e + 12.5 * e_n**2 - 2.5 * j_n**2) * np.cross(n_hat, e_out)
+    )
+
+
+def octupole_inner(
+    j_in: NDArray[np.float64],
+    e_in: NDArray[np.float64],
     n_hat: NDArray[np.float64],
     eps_vec: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -38,42 +61,98 @@ def octupole(
     """
 
     # Define repeated dot products
-    e_e = e @ e
-    e_n = e @ n_hat
-    e_eps = e @ eps_vec
-    j_n = j @ n_hat
-    j_eps = j @ eps_vec
+    e_e = e_in @ e_in
+    e_n = e_in @ n_hat
+    e_eps = e_in @ eps_vec
+    j_n = j_in @ n_hat
+    j_eps = j_in @ eps_vec
 
     A = (8 / 5) * e_e - 1 / 5 - 7 * e_n**2 + j_n**2
     B = 2 * (e_eps * j_n + e_n * j_eps)
     C = 2 * (j_eps * j_n - 7 * e_eps * e_n)
 
-    dj = -(75 / 64) * (
-        B * np.cross(j, n_hat)
-        + C * np.cross(e, n_hat)
-        + 2 * e_n * j_n * np.cross(j, eps_vec)
-        + A * np.cross(e, eps_vec)
+    dj_in = -(75 / 64) * (
+        B * np.cross(j_in, n_hat)
+        + C * np.cross(e_in, n_hat)
+        + 2 * e_n * j_n * np.cross(j_in, eps_vec)
+        + A * np.cross(e_in, eps_vec)
     )
-    de = -(75 / 64) * (
-        2 * e_n * j_n * np.cross(e, eps_vec)
-        + A * np.cross(j, eps_vec)
-        + B * np.cross(e, n_hat)
-        + C * np.cross(j, n_hat)
-        + (16 / 5) * e_eps * np.cross(j, e)
+    de_in = -(75 / 64) * (
+        2 * e_n * j_n * np.cross(e_in, eps_vec)
+        + A * np.cross(j_in, eps_vec)
+        + B * np.cross(e_in, n_hat)
+        + C * np.cross(j_in, n_hat)
+        + (16 / 5) * e_eps * np.cross(j_in, e_in)
     )
-    return dj, de
+    return dj_in, de_in
 
 
-def rhs_test_particle(
-    tau: float,
-    y: NDArray[np.float64],
+def octupole_outer(
+    j_in: NDArray[np.float64],
+    e_in: NDArray[np.float64],
     n_hat: NDArray[np.float64],
+    e_out: NDArray[np.float64],
     eps_vec: NDArray[np.float64],
+    mu_oct: float,
 ) -> NDArray[np.float64]:
     """
-    dy/dtau for y = [j,e] of the inner orbit. In this instance the outer is fixed
+    Octupole back reaction on outer orbit's e_out vector using same normalisation as quadrupole_outer()
+    Only the bracketed term, same as quadrupole_outer()
     """
-    j, e = y[:3], y[3:]
-    dj_q, de_q = quadrupole(j, e, n_hat)
-    dj_o, de_o = octupole(j, e, n_hat, eps_vec)
-    return np.concatenate([dj_q + dj_o, de_q + de_o])
+
+    e_e = e_in @ e_in
+    e_n = e_in @ n_hat
+    e_eps = e_in @ eps_vec
+    j_n = j_in @ n_hat
+    j_eps = j_in @ eps_vec
+
+    A = (8 / 5) * e_e - 1 / 5 - 7 * e_n**2 + j_n**2
+    B = 2 * (e_eps * j_n + e_n * j_eps)
+    C = 2 * (j_eps * j_n - 7 * e_eps * e_n)
+    D = e_eps * (8 * e_e - 1 - 49 * e_n**2 + 7 * j_n**2) + 14 * j_eps * j_n * e_n
+
+    return -(75 / 64) * (
+        mu_oct * (A * np.cross(n_hat, e_in) + 2 * e_n * j_n * np.cross(n_hat, j_in))
+        + C * np.cross(e_out, e_in)
+        + B * np.cross(e_out, j_in)
+        - D * np.cross(e_out, n_hat)
+    )
+
+
+def rhs(
+    tau: float,
+    y: NDArray[np.float64],
+    ang_momentum_ratio: float,
+    mu_oct: float,
+    jout0_cubed: float,
+) -> NDArray[np.float64]:
+    """
+    dy/dtau for y = [j_in, e_in, j_out, e_out], the state of both orbits.
+    """
+    j_in, e_in, j_out, e_out = y[:3], y[3:6], y[6:9], y[9:]
+
+    # Everything set by the outer orbit is recomputed from the current state
+    jnorm_out = np.linalg.norm(j_out)
+    n_hat = j_out / jnorm_out
+    eps_vec = mu_oct * e_out / jnorm_out**2
+    s = jout0_cubed / jnorm_out**3  # current torque strength relative to t_K
+
+    # Inner orbit
+    dj_in_quad, de_in_quad = quadrupole_inner(j_in, e_in, n_hat)
+    dj_in_oct, de_in_oct = octupole_inner(j_in, e_in, n_hat, eps_vec)
+    dj_in = s * (dj_in_quad + dj_in_oct)
+    de_in = s * (de_in_quad + de_in_oct)
+
+    # Outer orbit
+    dj_out = -ang_momentum_ratio * dj_in
+    de_out = (
+        ang_momentum_ratio
+        * s
+        / jnorm_out
+        * (
+            quadrupole_outer(j_in, e_in, n_hat, e_out)
+            + octupole_outer(j_in, e_in, n_hat, e_out, eps_vec, mu_oct)
+        )
+    )
+
+    return np.concatenate([dj_in, de_in, dj_out, de_out])
