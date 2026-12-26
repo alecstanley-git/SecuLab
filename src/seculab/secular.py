@@ -5,6 +5,8 @@ Secular equations of motion
 import numpy as np
 from numpy.typing import NDArray
 
+from seculab.math import fast_cross
+
 
 def quadrupole_inner(
     j_in: NDArray[np.float64], e_in: NDArray[np.float64], n_hat: NDArray[np.float64]
@@ -18,11 +20,11 @@ def quadrupole_inner(
     j_n = j_in @ n_hat  # dot(cos(i_mut), sqrt(1-e^2))
     e_n = e_in @ n_hat  # component of e out of the outer orbit's plane
 
-    dj_in = 0.75 * (j_n * np.cross(j_in, n_hat) - 5 * e_n * np.cross(e_in, n_hat))
+    dj_in = 0.75 * (j_n * fast_cross(j_in, n_hat) - 5 * e_n * fast_cross(e_in, n_hat))
     de_in = 0.75 * (
-        j_n * np.cross(e_in, n_hat)
-        + 2 * np.cross(j_in, e_in)
-        - 5 * e_n * np.cross(j_in, n_hat)
+        j_n * fast_cross(e_in, n_hat)
+        + 2 * fast_cross(j_in, e_in)
+        - 5 * e_n * fast_cross(j_in, n_hat)
     )
 
     return dj_in, de_in
@@ -43,9 +45,9 @@ def quadrupole_outer(
     e_e = e_in @ e_in
 
     return -0.75 * (
-        j_n * np.cross(j_in, e_out)
-        - 5 * e_n * np.cross(e_in, e_out)
-        + (0.5 - 3 * e_e + 12.5 * e_n**2 - 2.5 * j_n**2) * np.cross(n_hat, e_out)
+        j_n * fast_cross(j_in, e_out)
+        - 5 * e_n * fast_cross(e_in, e_out)
+        + (0.5 - 3 * e_e + 12.5 * e_n**2 - 2.5 * j_n**2) * fast_cross(n_hat, e_out)
     )
 
 
@@ -72,17 +74,17 @@ def octupole_inner(
     C = 2 * (j_eps * j_n - 7 * e_eps * e_n)
 
     dj_in = -(75 / 64) * (
-        B * np.cross(j_in, n_hat)
-        + C * np.cross(e_in, n_hat)
-        + 2 * e_n * j_n * np.cross(j_in, eps_vec)
-        + A * np.cross(e_in, eps_vec)
+        B * fast_cross(j_in, n_hat)
+        + C * fast_cross(e_in, n_hat)
+        + 2 * e_n * j_n * fast_cross(j_in, eps_vec)
+        + A * fast_cross(e_in, eps_vec)
     )
     de_in = -(75 / 64) * (
-        2 * e_n * j_n * np.cross(e_in, eps_vec)
-        + A * np.cross(j_in, eps_vec)
-        + B * np.cross(e_in, n_hat)
-        + C * np.cross(j_in, n_hat)
-        + (16 / 5) * e_eps * np.cross(j_in, e_in)
+        2 * e_n * j_n * fast_cross(e_in, eps_vec)
+        + A * fast_cross(j_in, eps_vec)
+        + B * fast_cross(e_in, n_hat)
+        + C * fast_cross(j_in, n_hat)
+        + (16 / 5) * e_eps * fast_cross(j_in, e_in)
     )
     return dj_in, de_in
 
@@ -112,10 +114,10 @@ def octupole_outer(
     D = e_eps * (8 * e_e - 1 - 49 * e_n**2 + 7 * j_n**2) + 14 * j_eps * j_n * e_n
 
     return -(75 / 64) * (
-        mu_oct * (A * np.cross(n_hat, e_in) + 2 * e_n * j_n * np.cross(n_hat, j_in))
-        + C * np.cross(e_out, e_in)
-        + B * np.cross(e_out, j_in)
-        - D * np.cross(e_out, n_hat)
+        mu_oct * (A * fast_cross(n_hat, e_in) + 2 * e_n * j_n * fast_cross(n_hat, j_in))
+        + C * fast_cross(e_out, e_in)
+        + B * fast_cross(e_out, j_in)
+        - D * fast_cross(e_out, n_hat)
     )
 
 
