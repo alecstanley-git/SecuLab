@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
+from scipy.optimize import brentq
 
 from seculab import constants as c
 from seculab.bodies import Orbit, PhysicsFlags, System
@@ -12,6 +13,7 @@ from seculab.secular import (
     quadrupole_inner,
     quadrupole_outer,
     rhs,
+    short_range_inner,
 )
 
 N_HAT = np.array([0.0, 0.0, 1.0])  # outer orbit normal used throughout
@@ -269,10 +271,11 @@ def test_backreaction_is_linear_in_ratio():
 # ---------- back-reaction: comparison with Evgeni's code ----------
 
 
-def evgeni_rates(monkeypatch, system):
+def evgeni_rates(monkeypatch, system, short_range=False):
     """
     Evgeni's dy/dt with everything but the quadrupole, octupole and back-reaction
-    switched off, converted to dy/dtau by multiplying by t_K.
+    switched off, converted to dy/dtau by multiplying by t_K. The conservative short-range
+    forces can be switched on with short_range=True.
     """
     sl = pytest.importorskip("evgeni.seculab_main")
     for flag in [
@@ -282,6 +285,7 @@ def evgeni_rates(monkeypatch, system):
         "stopping_rlo_flag", "stopping_user_defined_flag",
     ]:
         monkeypatch.setattr(sl, flag, False)
+    monkeypatch.setattr(sl, "conservative_extra_forces_flag", short_range)
     # Octupole must stay on: with it off, back-reaction raises UnboundLocalError there
     monkeypatch.setattr(sl, "octupole_flag", True)
     monkeypatch.setattr(sl, "backreaction_flag", True)
@@ -291,7 +295,8 @@ def evgeni_rates(monkeypatch, system):
         system.state(), 0.0, 0.0, 0.0, 1.0,
         inner.m_in, inner.m_out, outer.m_out, 1e-10 * c.SOLAR_MASS,
         inner.a, outer.a, 1e10 * c.AU, 0.01,
-        1.0, 0.0, 1.0, 0.0, 1.0, 1.0,  # radii, apsidal constants, viscous times: unused here
+        inner.R_in, inner.k_in, inner.R_out, inner.k_out,
+        1.0, 1.0,  # viscous times: unused here
     )
     return np.asarray(dydt, dtype=float) * system.kozai_timescale()
 
@@ -527,7 +532,7 @@ def comparable_mass_triple():
 @pytest.fixture(scope="module")
 def backreaction_run():
     system = comparable_mass_triple()
-    _, y = system.integrate(100.0, n_out=2000)
+    _, y = system.integrate(100.0, n_out=2000, opts=PhysicsFlags(include_short_range=False))
     return system, y
 
 
@@ -538,7 +543,7 @@ def test_integrate_passes_expected_parameters_to_rhs():
     mu_oct = 0.6 / 1.4 * 5 / 60
     tau = np.linspace(0.0, 5.0, 11)
     ref = solve_ivp(
-        rhs, (0.0, 5.0), system.state(), args=(ratio, mu_oct, 0.75**1.5),
+        rhs, (0.0, 5.0), system.state(), args=(ratio, mu_oct, 0.75**1.5, *system.short_range_strengths()),
         method="DOP853", rtol=1e-10, atol=1e-12, t_eval=tau,
     )
     _, y = system.integrate(5.0, n_out=11)
@@ -587,3 +592,152 @@ def test_quadrupole_backreaction_keeps_outer_eccentricity_constant():
 
     assert np.ptp(ecc_out) < 1e-10
     assert np.arccos(np.clip(n_hat[:, 0] @ n_hat, -1, 1)).max() > 1e-2  # outer orbit still moves
+
+
+# ---------- short-range forces: GR + static tidal bulges ----------
+
+
+def short_range_potential(e, eps_gr, eps_tide):
+    """
+    GR and tidal potentials of LML15 (eqs. 32 and 34), to be added to potential().
+    potential() is minus the physical potential, so these are positive here.
+    """
+    e_e = e @ e
+    jnorm = np.sqrt(1 - e_e)
+    return eps_gr / jnorm + eps_tide / 15 * (1 + 3 * e_e + 3 / 8 * e_e**2) / jnorm**9
+
+
+@pytest.mark.parametrize(
+    "ecc, eps_gr, eps_tide, expected",
+    [
+        (0.6, 0.3, 0.0, 0.3 / 0.64),
+        (0.6, 0.0, 0.02, 0.02 * (1 + 0.54 + 0.0162) / 0.64**5),
+        (0.6, 0.3, 0.02, 0.3 / 0.64 + 0.02 * 1.5562 / 0.64**5),
+        (0.0, 0.3, 0.02, 0.0),
+    ],
+)
+def test_short_range_precession_rate(ecc, eps_gr, eps_tide, expected):
+    # j along z, e along x: prograde precession moves e towards +y at rate omega_dot * e
+    j, e = np.array([0.0, 0.0, np.sqrt(1 - ecc**2)]), np.array([ecc, 0.0, 0.0])
+
+    np.testing.assert_allclose(
+        short_range_inner(j, e, eps_gr, eps_tide), [0.0, expected * ecc, 0.0], rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_short_range_only_rotates_e(seed):
+    j, e = random_state(seed)
+    de = short_range_inner(j, e, 0.3, 0.02)
+    scale = np.linalg.norm(de)
+
+    assert abs(de @ e) < 1e-13 * scale  # |e| fixed
+    assert abs(de @ j) < 1e-13 * scale  # e stays perpendicular to j
+
+
+def test_rhs_short_range_changes_only_e_in_and_ignores_outer_orbit():
+    y = random_full_state(3)
+    # A second state with the same inner orbit but a different outer one
+    y_other = np.concatenate([y[:6], random_full_state(4)[6:]])
+    expected = np.zeros(12)
+    expected[3:6] = short_range_inner(y[:3], y[3:6], 0.3, 0.02)
+
+    for state in (y, y_other):
+        extra = rhs(0.0, state, 0.2, 0.04, 0.6, 0.3, 0.02) - rhs(0.0, state, 0.2, 0.04, 0.6)
+        np.testing.assert_allclose(extra, expected, rtol=1e-9, atol=1e-11)
+
+
+@pytest.mark.parametrize("eps_gr, eps_tide", [(0.3, 0.0), (0.0, 0.02), (0.3, 0.02)])
+@pytest.mark.parametrize("seed", range(20))
+def test_short_range_conserves_potential(seed, eps_gr, eps_tide):
+    y, mu_oct = random_full_state(seed), 0.04
+    if y[3:6] @ y[3:6] > 0.8:
+        # The tidal term ~ 1/j^9 is too steep there for finite differences
+        inner = Orbit.from_elements(1.0, 1.0, 1.0, 0.8, 1.0, 0.3, 0.2)
+        y[:6] = np.concatenate([inner.j, inner.e])
+    dy = rhs(0.0, y, 0.2, mu_oct, 1.0, eps_gr, eps_tide)
+    grad = gradient(
+        lambda x: potential(x, mu_oct) + short_range_potential(x[3:6], eps_gr, eps_tide),
+        y, h=1e-6,
+    )
+
+    assert abs(grad @ dy) < 1e-8 * np.linalg.norm(grad) * np.linalg.norm(dy)
+
+
+def tidal_triple(m1, m2, k_in, k_out):
+    """comparison_triple() with bodies puffed up so that the tides are not negligible."""
+    system = comparison_triple(m1, m2)
+    inner = system[0]
+    inner.R_in, inner.R_out = 0.2 * c.AU, 0.3 * c.AU
+    inner.k_in, inner.k_out = k_in, k_out
+    return system
+
+
+@pytest.mark.parametrize("k_in, k_out", [(0.0, 0.0), (0.02, 0.0), (0.0, 0.3), (0.02, 0.3)])
+def test_short_range_matches_evgeni_for_equal_masses(monkeypatch, k_in, k_out):
+    # His tidal strengths lack the mass ratio m_other / m_i of LML15 eq. 35
+    # (seculab_main.py lines 666-693), so the tides only agree when m1 = m2
+    system = tidal_triple(0.6, 0.6, k_in, k_out)
+    ours = short_range_inner(system[0].j, system[0].e, *system.short_range_strengths())
+    evgeni = evgeni_rates(monkeypatch, system, True) - evgeni_rates(monkeypatch, system)
+
+    np.testing.assert_allclose(ours, evgeni[3:6], rtol=1e-6)
+
+
+def test_gr_matches_evgeni_for_unequal_masses(monkeypatch):
+    system = comparison_triple(1.0, 0.3)
+    ours = short_range_inner(system[0].j, system[0].e, *system.short_range_strengths())
+    evgeni = evgeni_rates(monkeypatch, system, True) - evgeni_rates(monkeypatch, system)
+
+    np.testing.assert_allclose(ours, evgeni[3:6], rtol=1e-6)
+
+
+def test_include_short_range_flag_switches_forces_off():
+    system = tidal_triple(1.0, 0.3, 0.02, 0.3)
+    _, y_off = system.integrate(5.0, n_out=11, opts=PhysicsFlags(include_short_range=False))
+    _, y_on = system.integrate(5.0, n_out=11)
+    inner, outer = system[0], system[1]
+    ratio = inner.ang_momentum_circ() / outer.ang_momentum_circ()
+    ref = solve_ivp(
+        rhs, (0.0, 5.0), system.state(), args=(ratio, 0.7 / 1.3 * 3 / 40, 0.84**1.5),
+        method="DOP853", rtol=1e-10, atol=1e-12, t_eval=np.linspace(0.0, 5.0, 11),
+    )
+
+    np.testing.assert_allclose(y_off, ref.y, atol=1e-9)
+    assert np.abs(y_on - y_off).max() > 1e-3
+
+
+def test_integration_with_short_range_conserves_invariants():
+    system = tidal_triple(1.0, 0.3, 0.02, 0.3)
+    # potential() has torque strength 1 / |j_out|^3, whereas integrate() uses
+    # |j_out,0|^3 / |j_out|^3, so eps is rescaled by |j_out,0|^3 = 0.84^1.5 to match
+    eps = np.array(system.short_range_strengths()) / 0.84**1.5
+    _, y = system.integrate(50.0, n_out=1000)
+    mu_oct = 0.7 / 1.3 * 3 / 40
+    phi = np.array([potential(s, mu_oct) + short_range_potential(s[3:6], *eps) for s in y.T])
+    L_total = system[0].ang_momentum_circ() * y[:3] + system[1].ang_momentum_circ() * y[6:9]
+    drift = np.linalg.norm(L_total - L_total[:, [0]], axis=0).max()
+
+    assert np.abs(phi - phi[0]).max() / abs(phi[0]) < 1e-7
+    assert drift / np.linalg.norm(L_total[:, 0]) < 1e-10
+    assert np.abs(np.sum(y[:6] ** 2, axis=0) - 1).max() < 1e-8
+
+
+def test_gr_lowers_maximum_eccentricity_to_analytic_value():
+    # LML15 eq. 50 with e_0 ~ 0 and no tides, for a quadrupole test particle:
+    # eps_GR (1/j - 1) = 9/8 (e^2 / j^2) (j^2 - 5/3 cos^2 i_0), solved for j = j_min
+    inc, eps_gr = np.radians(80), 0.3
+    system = triple(1e-3, inc)
+    sol = solve_ivp(
+        rhs, (0.0, 60.0), system.state(), args=(0.0, 0.0, 1.0, eps_gr),
+        method="DOP853", rtol=1e-10, atol=1e-12, max_step=0.02,
+    )
+    ecc_max = np.linalg.norm(sol.y[3:6], axis=0).max()
+    expected = brentq(
+        lambda x: eps_gr * (1 / np.sqrt(1 - x**2) - 1)
+        - 9 / 8 * x**2 / (1 - x**2) * (1 - x**2 - 5 / 3 * np.cos(inc) ** 2),
+        0.5, 0.9999,
+    )
+
+    assert ecc_max == pytest.approx(expected, abs=1e-4)
+    assert ecc_max < np.sqrt(1 - 5 / 3 * np.cos(inc) ** 2) - 1e-3

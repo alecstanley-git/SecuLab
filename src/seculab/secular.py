@@ -121,12 +121,30 @@ def octupole_outer(
     )
 
 
+def short_range_inner(
+    j_in: NDArray[np.float64],
+    e_in: NDArray[np.float64],
+    eps_gr: float,
+    eps_tide: float,
+) -> NDArray[np.float64]:
+    """
+    1PN GR + static tidal bulge precession of e_in about j_in (LML15 eqs. 40-43)
+    """
+
+    e_e = e_in @ e_in
+    j_sq = 1.0 - e_e
+    precession = eps_gr / j_sq + eps_tide * (1 + 1.5 * e_e + 0.125 * e_e**2) / j_sq**5
+    return precession * fast_cross(j_in, e_in) / np.linalg.norm(j_in)
+
+
 def rhs(
     tau: float,
     y: NDArray[np.float64],
     ang_momentum_ratio: float,
     mu_oct: float,
     jout0_cubed: float,
+    eps_gr: float = 0.0,
+    eps_tide: float = 0.0,
 ) -> NDArray[np.float64]:
     """
     dy/dtau for y = [j_in, e_in, j_out, e_out], the state of both orbits.
@@ -144,6 +162,7 @@ def rhs(
     dj_in_oct, de_in_oct = octupole_inner(j_in, e_in, n_hat, eps_vec)
     dj_in = s * (dj_in_quad + dj_in_oct)
     de_in = s * (de_in_quad + de_in_oct)
+    de_in += short_range_inner(j_in, e_in, eps_gr, eps_tide)
 
     # Outer orbit
     dj_out = -ang_momentum_ratio * dj_in

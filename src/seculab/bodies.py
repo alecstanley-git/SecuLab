@@ -5,7 +5,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.integrate import solve_ivp
 
-from seculab.constants import G
+from seculab.constants import G, C
 from seculab.secular import rhs
 
 
@@ -21,6 +21,7 @@ class Elements(NamedTuple):
 class PhysicsFlags:
     include_octupole: bool = True
     include_backreaction: bool = True
+    include_short_range: bool = True
 
 
 @dataclass
@@ -38,6 +39,11 @@ class Orbit:
     # STATE VECTORS: Each orbit is defined by these two 3-vectors
     j: NDArray[np.float64]  # dimensionless angular momentum vector, |j| = sqrt(1 - e^2)
     e: NDArray[np.float64]  # eccentricity vector
+
+    R_in: float = 0.0  # radii [cm]
+    R_out: float = 0.0
+    k_in: float = 0.0  # apsidal motion constants (half the Love number)
+    k_out: float = 0.0
 
     def __post_init__(self) -> None:
         """
@@ -76,6 +82,10 @@ class Orbit:
         inc: float,
         omega: float,
         Omega: float,
+        R_in: float = 0.0,
+        R_out: float = 0.0,
+        k_in: float = 0.0,
+        k_out: float = 0.0,
     ) -> Self:
         """Build an orbit from orbital elements (angles in radians)."""
         jmag = np.sqrt(1.0 - ecc**2)
@@ -95,7 +105,7 @@ class Orbit:
                 np.sin(omega) * np.sin(inc),
             ]
         )
-        return cls(m_in, m_out, a, j, e)
+        return cls(m_in, m_out, a, j, e, R_in, R_out, k_in, k_out)
 
     def to_elements(self) -> Elements:
         """Recover the orbital elements from the orbit state vectors"""
@@ -178,6 +188,27 @@ class System:
             * (1 - ecc_out**2) ** 1.5
         )
 
+    def short_range_strengths(self) -> tuple[float, float]:
+        """
+        Precession rates in units of 1/t_K
+        """
+        inner, _ = self._inner_outer()
+        m_bin = inner.m_in + inner.m_out
+        n_in = np.sqrt(G * m_bin / inner.a**3)
+        t_k = self.kozai_timescale()
+
+        eps_gr = t_k * 3 * n_in * G * m_bin / (inner.a * C**2)
+        eps_tide = (
+            t_k
+            * 15
+            * n_in
+            * (
+                inner.k_in * inner.m_out / inner.m_in * (inner.R_in / inner.a) ** 5
+                + inner.k_out * inner.m_in / inner.m_out * (inner.R_out / inner.a) ** 5
+            )
+        )
+        return eps_gr, eps_tide
+
     def _inner_outer(self) -> tuple[Orbit, Orbit]:
         """
         A check to verify the physicality of the system, called right before integration.
@@ -229,6 +260,10 @@ class System:
         ecc_out = np.linalg.norm(outer.e)
         jout0_cubed = (1 - ecc_out**2) ** 1.5
 
+        eps_gr, eps_tide = (
+            self.short_range_strengths() if opts.include_short_range else (0.0, 0.0)
+        )
+
         # --- end repeated calcs ---
 
         # The initial condition is whatever state the orbit is currently in
@@ -238,7 +273,7 @@ class System:
             rhs,
             (0.0, tau_end),
             y0,
-            args=(ang_momentum_ratio, mu_oct, jout0_cubed),
+            args=(ang_momentum_ratio, mu_oct, jout0_cubed, eps_gr, eps_tide),
             method="DOP853",
             rtol=1e-10,
             atol=1e-12,

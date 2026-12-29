@@ -12,12 +12,12 @@ plt.rcParams["font.size"] = 11
 """
 IMPLEMENTATION PLAN:
 - [x] Simplest version of the problem: quadrupole, test particle Kozai-Lidov
-- [ ] Used a profiler and identified np.cross() as a potential bottleneck - consider rewriting in Numba later
+- [x] Used a profiler and identified np.cross() as a potential bottleneck - consider rewriting in Numba later
 - [ ] Replicate Wu and Murray 2003 -- but implement full dissipation (petrovich 2015)
 
 REMAINING PHYSICS TO MATCH EVGENI'S HD 80606 RUN (flags as set in evgeni/HD80606.py):
 - [x] Quadrupole + octupole, with back-reaction on the outer orbit
-- [ ] Conservative short-range forces on e_in: 1PN GR + tidal bulges of both bodies
+- [x] Conservative short-range forces on e_in: 1PN GR + tidal bulges of both bodies
       (LML15; Evgeni caps each eps at 10). Needs radii R and apsidal constants k.
 - [ ] Single-averaging corrections, circular + eccentric (e_out >= 0.02) terms
       (Luo, Katz & Dong 2016; Haim & Katz 2018). Evgeni applies them to the inner orbit only.
@@ -49,6 +49,10 @@ def main():
             inc=np.radians(85.6),
             omega=0.0,
             Omega=0.0,
+            R_in=c.SOLAR_RADIUS,
+            R_out=c.JUPITER_RADIUS,
+            k_in=0.014,
+            k_out=0.255,
         )
     )
     system.add(

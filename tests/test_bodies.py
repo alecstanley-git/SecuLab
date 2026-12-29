@@ -268,3 +268,46 @@ def test_physical_angular_momentum_is_ang_momentum_circ_times_j():
     L_kepler = 0.4 * np.sqrt(c.G * 2.5 * 9.0 * (1 - 0.6**2))
 
     assert orbit.ang_momentum_circ() * np.linalg.norm(orbit.j) == pytest.approx(L_kepler)
+
+
+# ---------- Short-range forces: parameters and strengths ----------
+
+
+def test_tidal_parameters_are_stored_and_default_to_zero():
+    args = (2.0, 0.5, 9.0, 0.3, 0.4, 0.0, 0.0)
+    plain = Orbit.from_elements(*args)
+    tidal = Orbit.from_elements(*args, R_in=1.0, R_out=2.0, k_in=0.1, k_out=0.2)
+
+    assert (plain.R_in, plain.R_out, plain.k_in, plain.k_out) == (0.0, 0.0, 0.0, 0.0)
+    assert (tidal.R_in, tidal.R_out, tidal.k_in, tidal.k_out) == (1.0, 2.0, 0.1, 0.2)
+
+
+@pytest.mark.parametrize("k_in, k_out", [(0.0, 0.0), (0.014, 0.0), (0.0, 0.255), (0.014, 0.255)])
+def test_short_range_strengths_match_lml15(k_in, k_out):
+    # LML15 eqs. 33 and 35. Each tide carries m_other / m_deformed
+    system = hd80606()
+    inner = system[0]
+    inner.R_in, inner.R_out = c.SOLAR_RADIUS, c.JUPITER_RADIUS
+    inner.k_in, inner.k_out = k_in, k_out
+    m1, m2, m3 = 1.1 * c.SOLAR_MASS, 7.8 * c.JUPITER_MASS, 1.1 * c.SOLAR_MASS
+    a1, a2 = 5 * c.AU, 1000 * c.AU
+    outer = a2**3 * 0.75**1.5 / m3
+
+    gr = 3 * c.G * (m1 + m2) ** 2 * outer / (a1**4 * c.C**2)
+    star = 15 * (m2 / m1) * (m1 + m2) * outer * k_in * c.SOLAR_RADIUS**5 / a1**8
+    planet = 15 * (m1 / m2) * (m1 + m2) * outer * k_out * c.JUPITER_RADIUS**5 / a1**8
+
+    eps_gr, eps_tide = system.short_range_strengths()
+    assert eps_gr == pytest.approx(gr, rel=1e-12)
+    assert eps_tide == pytest.approx(star + planet, rel=1e-12, abs=0.0)
+
+
+def test_gr_strength_gives_mercury_precession():
+    # The physical rate eps_GR / (t_K (1 - e^2)) must be 43 arcsec per century
+    mercury = Orbit.from_elements(c.SOLAR_MASS, 3.3e26, 0.3871 * c.AU, 0.2056, 0.0, 0.0, 0.0)
+    outer = Orbit.from_elements(c.SOLAR_MASS + 3.3e26, 1e30, 5 * c.AU, 0.0, 0.0, 0.0, 0.0)
+    system = System([mercury, outer])
+    eps_gr, _ = system.short_range_strengths()
+    rate = eps_gr / (system.kozai_timescale() * (1 - 0.2056**2))  # rad/s
+
+    assert np.degrees(rate * c.MYR / 1e4) * 3600 == pytest.approx(43.0, rel=5e-3)
