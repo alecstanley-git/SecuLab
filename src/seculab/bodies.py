@@ -6,7 +6,7 @@ from numpy.typing import NDArray
 from scipy.integrate import solve_ivp
 
 from seculab.constants import C, G
-from seculab.secular import migration_finished, rhs
+from seculab.secular import RhsParams, migration_finished, rhs
 
 
 class Elements(NamedTuple):
@@ -320,6 +320,16 @@ class System:
             self.tidal_dissipation_rate() if opts.include_tidal_dissipation else 0.0
         )
 
+        params = RhsParams(
+            ang_momentum_ratio=ang_momentum_ratio,
+            mu_oct=mu_oct,
+            jout0_cubed=outer.jnorm_cubed(),
+            eps_gr=eps_gr,
+            eps_tide=eps_tide,
+            eps_sa_circ=eps_sa_circ,
+            tidal_rate=tidal_rate,
+        )
+
         # --- end repeated calcs ---
 
         # The initial condition is whatever state the orbit is currently in
@@ -329,15 +339,7 @@ class System:
             rhs,
             (0.0, tau_end),
             y0,
-            args=(
-                ang_momentum_ratio,
-                mu_oct,
-                outer.jnorm_cubed(),
-                eps_gr,
-                eps_tide,
-                eps_sa_circ,
-                tidal_rate,
-            ),
+            args=(params,),
             method="DOP853",
             rtol=1e-10,
             atol=1e-12,

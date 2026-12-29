@@ -9,6 +9,7 @@ from seculab import constants as c
 from seculab.bodies import Body, Orbit, PhysicsFlags, System
 from seculab.math import fast_cross
 from seculab.secular import (
+    RhsParams,
     migration_finished,
     octupole_inner,
     octupole_outer,
@@ -174,7 +175,7 @@ def test_rhs_inner_block_is_quadrupole_plus_octupole():
     dj_o, de_o = octupole_inner(j, e, N_HAT, eps)
 
     # jout0_cubed = jnorm_out^3 means s = 1: the outer orbit is still at its initial e_out
-    dy = rhs(0.0, y, 0.0, 0.04, jnorm_out**3)
+    dy = rhs(0.0, y, RhsParams(0.0, 0.04, jnorm_out**3))
 
     assert dy.shape == (12,)
     np.testing.assert_allclose(dy[:6], np.concatenate([dj_q + dj_o, de_q + de_o]), atol=1e-15)
@@ -182,7 +183,7 @@ def test_rhs_inner_block_is_quadrupole_plus_octupole():
 
 def test_rhs_zero_ratio_freezes_outer_orbit():
     y, _, jnorm_out = fixed_outer_state(2)
-    dy = rhs(0.0, y, 0.0, 0.04, jnorm_out**3)
+    dy = rhs(0.0, y, RhsParams(0.0, 0.04, jnorm_out**3))
 
     np.testing.assert_array_equal(dy[6:], 0.0)
 
@@ -192,8 +193,8 @@ def test_rhs_rescales_rates_by_current_outer_timescale():
     # so every rate is multiplied by s = (j_out,0 / j_out)^3
     y = random_full_state(3)
     jnorm_out = np.linalg.norm(y[6:9])
-    reference = rhs(0.0, y, 0.3, 0.05, jnorm_out**3)  # s = 1
-    rescaled = rhs(0.0, y, 0.3, 0.05, 0.2)  # s = 0.2 / jnorm_out^3
+    reference = rhs(0.0, y, RhsParams(0.3, 0.05, jnorm_out**3))  # s = 1
+    rescaled = rhs(0.0, y, RhsParams(0.3, 0.05, 0.2))  # s = 0.2 / jnorm_out^3
 
     np.testing.assert_allclose(rescaled, reference * 0.2 / jnorm_out**3, rtol=1e-13)
 
@@ -202,7 +203,7 @@ def test_octupole_switches_off_with_zero_mu_oct():
     y = random_full_state(4)
     j_in, e_in, j_out, e_out = y[:3], y[3:6], y[6:9], y[9:]
     n_hat = j_out / np.linalg.norm(j_out)
-    dy = rhs(0.0, y, 0.0, 0.0, 1.0)
+    dy = rhs(0.0, y, RhsParams(0.0, 0.0, 1.0))
     dj, de = quadrupole_inner(j_in, e_in, n_hat)
     s = 1.0 / np.linalg.norm(j_out) ** 3
 
@@ -225,7 +226,7 @@ def test_outer_rates_are_3_vectors():
 @pytest.mark.parametrize("seed", range(20))
 def test_backreaction_preserves_constraints_of_both_orbits(seed):
     y = random_full_state(seed)
-    dy = rhs(0.0, y, 0.7, 0.05, 0.6)
+    dy = rhs(0.0, y, RhsParams(0.7, 0.05, 0.6))
 
     for k in (0, 6):  # inner block, outer block
         j, e, dj, de = y[k : k + 3], y[k + 3 : k + 6], dy[k : k + 3], dy[k + 3 : k + 6]
@@ -239,7 +240,7 @@ def test_backreaction_conserves_total_angular_momentum(seed):
     # When dissipation is added this must still only use the interaction torques.
     y = random_full_state(seed)
     ratio = 0.37
-    dy = rhs(0.0, y, ratio, 0.05, 0.8)
+    dy = rhs(0.0, y, RhsParams(ratio, 0.05, 0.8))
 
     np.testing.assert_allclose(dy[0:3] * ratio + dy[6:9], 0.0, atol=1e-15)
 
@@ -251,7 +252,7 @@ def test_backreaction_conserves_potential(seed, mu_oct):
     # This is what fails for Evgeni's octupole de_B (seculab_main.py lines 1032-1044).
     y = random_full_state(seed)
     ratio = np.random.default_rng(seed).uniform(0.05, 2.0)
-    dy = rhs(0.0, y, ratio, mu_oct, 0.8)
+    dy = rhs(0.0, y, RhsParams(ratio, mu_oct, 0.8))
     grad = gradient(lambda x: potential(x, mu_oct), y)
 
     assert grad @ dy == pytest.approx(0.0, abs=1e-7 * np.linalg.norm(grad) * np.linalg.norm(dy))
@@ -269,8 +270,8 @@ def test_quadrupole_backreaction_conserves_outer_eccentricity(seed):
 
 def test_backreaction_is_linear_in_ratio():
     y = random_full_state(5)
-    dy1 = rhs(0.0, y, 0.1, 0.05, 0.8)
-    dy2 = rhs(0.0, y, 0.3, 0.05, 0.8)
+    dy1 = rhs(0.0, y, RhsParams(0.1, 0.05, 0.8))
+    dy2 = rhs(0.0, y, RhsParams(0.3, 0.05, 0.8))
 
     np.testing.assert_array_equal(dy1[:6], dy2[:6])  # inner rates don't depend on L ratio
     np.testing.assert_allclose(dy2[6:], 3 * dy1[6:], rtol=1e-13)
@@ -315,7 +316,7 @@ def our_rates(system):
     ratio = inner.ang_momentum_circ() / outer.ang_momentum_circ()
     mu_oct = (inner.body_in.m - inner.body_out.m) / (inner.body_in.m + inner.body_out.m) * inner.a / outer.a
     jout0_cubed = (1 - np.linalg.norm(outer.e) ** 2) ** 1.5
-    return rhs(0.0, system.state(), ratio, mu_oct, jout0_cubed)
+    return rhs(0.0, system.state(), RhsParams(ratio, mu_oct, jout0_cubed))
 
 
 def comparison_triple(m1, m2):
@@ -557,7 +558,7 @@ def test_integrate_passes_expected_parameters_to_rhs():
     tau = np.linspace(0.0, 5.0, 11)
     ref = solve_ivp(
         rhs, (0.0, 5.0), system.state(),
-        args=(ratio, mu_oct, 0.75**1.5, *system.short_range_strengths(), eps_sa_circ),
+        args=(RhsParams(ratio, mu_oct, 0.75**1.5, *system.short_range_strengths(), eps_sa_circ),),
         method="DOP853", rtol=1e-10, atol=1e-12, t_eval=tau,
     )
     _, y = system.integrate(5.0, n_out=11)
@@ -657,7 +658,7 @@ def test_rhs_short_range_changes_only_e_in_and_ignores_outer_orbit():
     expected[3:6] = short_range_inner(y[:3], y[3:6], 0.3, 0.02)
 
     for state in (y, y_other):
-        extra = rhs(0.0, state, 0.2, 0.04, 0.6, 0.3, 0.02) - rhs(0.0, state, 0.2, 0.04, 0.6)
+        extra = rhs(0.0, state, RhsParams(0.2, 0.04, 0.6, 0.3, 0.02)) - rhs(0.0, state, RhsParams(0.2, 0.04, 0.6))
         np.testing.assert_allclose(extra, expected, rtol=1e-9, atol=1e-11)
 
 
@@ -669,7 +670,7 @@ def test_short_range_conserves_potential(seed, eps_gr, eps_tide):
         # The tidal term ~ 1/j^9 is too steep there for finite differences
         inner = Orbit.from_elements(Body(1.0), Body(1.0), 1.0, 0.8, 1.0, 0.3, 0.2)
         y[:6] = np.concatenate([inner.j, inner.e])
-    dy = rhs(0.0, y, 0.2, mu_oct, 1.0, eps_gr, eps_tide)
+    dy = rhs(0.0, y, RhsParams(0.2, mu_oct, 1.0, eps_gr, eps_tide))
     grad = gradient(
         lambda x: potential(x, mu_oct) + short_range_potential(x[3:6], eps_gr, eps_tide),
         y, h=1e-6,
@@ -714,7 +715,7 @@ def test_include_short_range_flag_switches_forces_off():
     inner, outer = system[0], system[1]
     ratio = inner.ang_momentum_circ() / outer.ang_momentum_circ()
     ref = solve_ivp(
-        rhs, (0.0, 5.0), system.state(), args=(ratio, 0.7 / 1.3 * 3 / 40, 0.84**1.5),
+        rhs, (0.0, 5.0), system.state(), args=(RhsParams(ratio, 0.7 / 1.3 * 3 / 40, 0.84**1.5),),
         method="DOP853", rtol=1e-10, atol=1e-12, t_eval=np.linspace(0.0, 5.0, 11),
     )
 
@@ -744,7 +745,7 @@ def test_gr_lowers_maximum_eccentricity_to_analytic_value():
     inc, eps_gr = np.radians(80), 0.3
     system = triple(1e-3, inc)
     sol = solve_ivp(
-        rhs, (0.0, 60.0), system.state(), args=(0.0, 0.0, 1.0, eps_gr),
+        rhs, (0.0, 60.0), system.state(), args=(RhsParams(0.0, 0.0, 1.0, eps_gr),),
         method="DOP853", rtol=1e-10, atol=1e-12, max_step=0.02,
     )
     ecc_max = np.linalg.norm(sol.y[3:6], axis=0).max()
@@ -840,7 +841,7 @@ def test_rhs_single_averaging_acts_on_inner_orbit_only():
     n_hat, e_out = unpack_outer(y)
     jnorm_out = np.linalg.norm(y[6:9])
     args = (0.2, 0.04, 0.6, 0.3, 0.02)
-    extra = rhs(0.0, y, *args, 0.05) - rhs(0.0, y, *args)
+    extra = rhs(0.0, y, RhsParams(*args, 0.05)) - rhs(0.0, y, RhsParams(*args))
     dj, de = single_averaging_inner(y[:3], y[3:6], n_hat, e_out, 0.05 / jnorm_out**3)
 
     np.testing.assert_allclose(
@@ -881,7 +882,7 @@ def test_include_single_averaging_flag_switches_correction_off():
     ratio = inner.ang_momentum_circ() / outer.ang_momentum_circ()
     ref = solve_ivp(
         rhs, (0.0, 5.0), system.state(),
-        args=(ratio, 0.6 / 1.4 * 5 / 60, 0.75**1.5, *system.short_range_strengths()),
+        args=(RhsParams(ratio, 0.6 / 1.4 * 5 / 60, 0.75**1.5, *system.short_range_strengths()),),
         method="DOP853", rtol=1e-10, atol=1e-12, t_eval=np.linspace(0.0, 5.0, 11),
     )
     _, y_off = system.integrate(5.0, n_out=11, opts=NO_SINGLE_AVERAGING)
@@ -986,7 +987,7 @@ def test_dissipation_matches_hut(ecc, spin):
 def test_rhs_dissipation_acts_on_inner_orbit_only():
     y = random_full_state(3)
     args = (0.2, 0.04, 0.6, 0.3, 0.02, 0.05)
-    extra = rhs(0.0, y, *args, 0.1) - rhs(0.0, y, *args)
+    extra = rhs(0.0, y, RhsParams(*args, 0.1)) - rhs(0.0, y, RhsParams(*args))
     spin = pseudo_synchronous_spin(y[3:6] @ y[3:6])
     expected = np.concatenate([*tidal_dissipation_inner(y[:3], y[3:6], spin, 0.1), np.zeros(6)])
 
@@ -1046,7 +1047,7 @@ def test_migration_finished_condition(ecc, alpha, finished):
     y = random_full_state(0)
     y[:6] = [0.0, 0.0, np.sqrt(alpha * (1 - ecc**2)), ecc, 0.0, 0.0]
 
-    assert (migration_finished(0.0, y) < 0) == finished
+    assert (migration_finished(0.0, y, RhsParams(0.0, 0.0, 1.0)) < 0) == finished
 
 
 def coplanar_dissipating_triple():

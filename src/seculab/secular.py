@@ -2,6 +2,8 @@
 Secular equations of motion
 """
 
+from typing import NamedTuple
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -217,16 +219,25 @@ def tidal_dissipation_inner(
     return -rate * W * j_in, -rate * V * e_in
 
 
+class RhsParams(NamedTuple):
+    """
+    integration constants, dimensionless and evaluated at the initial state.
+    terms that default to 0 get switched off
+    """
+
+    ang_momentum_ratio: float  # L_in / L_out for circular orbits, 0 = no back reaction
+    mu_oct: float  # octupole strength without the e_out / (1 - e_out^2) factor
+    jout0_cubed: float  # (1 - e_out^2)^(3/2)
+    eps_gr: float = 0.0  # 1PN precession rate * t_K
+    eps_tide: float = 0.0  # tidal bulge precession rate * t_K
+    eps_sa_circ: float = 0.0  # single averaging strength for a circular outer orbit
+    tidal_rate: float = 0.0  # t_K / t_F, tidal dissipation
+
+
 def rhs(
     tau: float,
     y: NDArray[np.float64],
-    ang_momentum_ratio: float,
-    mu_oct: float,
-    jout0_cubed: float,
-    eps_gr: float = 0.0,
-    eps_tide: float = 0.0,
-    eps_sa_circ: float = 0.0,
-    tidal_rate: float = 0.0,
+    params: RhsParams,
 ) -> NDArray[np.float64]:
     """
     dy/dtau for y = [j_in, e_in, j_out, e_out], the state of both orbits.
@@ -238,14 +249,14 @@ def rhs(
     alpha = float(j_state @ j_state) / (1.0 - e_e)
     sqrt_alpha = alpha**0.5
     j_in = j_state / sqrt_alpha
-    mu_oct = mu_oct * alpha
+    mu_oct = params.mu_oct * alpha
 
     # Everything set by the outer orbit is recomputed from the current state
     jnorm_out = np.linalg.norm(j_out)
     n_hat = j_out / jnorm_out
     eps_vec = mu_oct * e_out / jnorm_out**2
     s = (
-        alpha**1.5 * jout0_cubed / jnorm_out**3
+        alpha**1.5 * params.jout0_cubed / jnorm_out**3
     )  # current torque strength relative to t_K
 
     # Inner orbit
@@ -253,12 +264,14 @@ def rhs(
     dj_in_oct, de_in_oct = octupole_inner(j_in, e_in, n_hat, eps_vec)
     dj_in = sqrt_alpha * s * (dj_in_quad + dj_in_oct)
     de_in = s * (de_in_quad + de_in_oct)
-    de_in += short_range_inner(j_in, e_in, eps_gr * alpha**-2.5, eps_tide * alpha**-6.5)
+    de_in += short_range_inner(
+        j_in, e_in, params.eps_gr * alpha**-2.5, params.eps_tide * alpha**-6.5
+    )
 
     # Outer orbit
-    dj_out = -ang_momentum_ratio * dj_in
+    dj_out = -params.ang_momentum_ratio * dj_in
     de_out = (
-        ang_momentum_ratio
+        params.ang_momentum_ratio
         * sqrt_alpha
         * s
         / jnorm_out
@@ -270,14 +283,14 @@ def rhs(
 
     # Inner orbit only: must come after dj_out which reuses dj_in
     dj_in_sa, de_in_sa = single_averaging_inner(
-        j_in, e_in, n_hat, e_out, eps_sa_circ * alpha**1.5 / jnorm_out**3
+        j_in, e_in, n_hat, e_out, params.eps_sa_circ * alpha**1.5 / jnorm_out**3
     )
     dj_in = dj_in + sqrt_alpha * s * dj_in_sa
     de_in = de_in + s * de_in_sa
 
     # Tidal torques act between inner orbit and spins, but not outer orbit
     dj_in_diss, de_in_diss = tidal_dissipation_inner(
-        j_state, e_in, pseudo_synchronous_spin(e_e), tidal_rate * alpha**-8
+        j_state, e_in, pseudo_synchronous_spin(e_e), params.tidal_rate * alpha**-8
     )
     dj_in = dj_in + dj_in_diss
     de_in = de_in + de_in_diss
@@ -285,7 +298,7 @@ def rhs(
     return np.concatenate([dj_in, de_in, dj_out, de_out])
 
 
-def migration_finished(tau: float, y: NDArray[np.float64], *args: float) -> float:
+def migration_finished(tau: float, y: NDArray[np.float64], params: RhsParams) -> float:
     """
     Stops the integration once e_in < 0.01 and a_in < a_in(0) / 2
     """
