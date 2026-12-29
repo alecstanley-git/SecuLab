@@ -4,6 +4,7 @@ import scienceplots  # noqa: F401
 
 from seculab.bodies import Body, Orbit, System
 import seculab.constants as c
+from seculab.plotting import save_figure
 
 plt.style.use(["science", "grid"])
 # Match the 11pt body text of the progress reports
@@ -68,6 +69,8 @@ def main():
     # Plotting
     # ---
 
+    settings = str(system.orbits)  # stored in the metadata of each figure
+
     # Inner eccentricity and inclination against time
     fig, (ax_e, ax_i) = plt.subplots(
         2, 1, sharex=True, figsize=(6.2, 4.2)
@@ -78,7 +81,7 @@ def main():
     ax_i.set_ylabel("$i$ [deg]")
     ax_i.set_xlabel("$t$ [Myr]")
     fig.tight_layout()
-    fig.savefig("figures/hd80606_e_inc.pdf", bbox_inches="tight", dpi=300)
+    save_figure(fig, "hd80606", "e_inc", settings)
 
     # Inner semimajor axis against time
     fig, ax = plt.subplots(1, 1, figsize=(6.2, 4.2))
@@ -86,7 +89,7 @@ def main():
     ax.set_xlabel("$t$ [Myr]")
     ax.set_ylabel("$a$ [AU]")
     fig.tight_layout()
-    fig.savefig("figures/a_in.pdf", bbox_inches="tight", dpi=300)
+    save_figure(fig, "hd80606", "a_in", settings)
 
     # ---
     # End plotting

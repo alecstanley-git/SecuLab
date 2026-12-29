@@ -5,11 +5,13 @@ Secular equations of motion
 from typing import NamedTuple
 
 import numpy as np
+from numba import njit
 from numpy.typing import NDArray
 
 from seculab.math import fast_cross
 
 
+@njit
 def quadrupole_inner(
     j_in: NDArray[np.float64], e_in: NDArray[np.float64], n_hat: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -32,6 +34,7 @@ def quadrupole_inner(
     return dj_in, de_in
 
 
+@njit
 def quadrupole_outer(
     j_in: NDArray[np.float64],
     e_in: NDArray[np.float64],
@@ -53,6 +56,7 @@ def quadrupole_outer(
     )
 
 
+@njit
 def octupole_inner(
     j_in: NDArray[np.float64],
     e_in: NDArray[np.float64],
@@ -91,6 +95,7 @@ def octupole_inner(
     return dj_in, de_in
 
 
+@njit
 def octupole_outer(
     j_in: NDArray[np.float64],
     e_in: NDArray[np.float64],
@@ -123,6 +128,7 @@ def octupole_outer(
     )
 
 
+@njit
 def short_range_inner(
     j_in: NDArray[np.float64],
     e_in: NDArray[np.float64],
@@ -139,6 +145,7 @@ def short_range_inner(
     return precession * fast_cross(j_in, e_in) / np.linalg.norm(j_in)
 
 
+@njit
 def single_averaging_inner(
     j_in: NDArray[np.float64],
     e_in: NDArray[np.float64],
@@ -184,6 +191,7 @@ def single_averaging_inner(
     return dj_in, de_in
 
 
+@njit
 def pseudo_synchronous_spin(e_e: float) -> float:
     """
     Spin / mean motion at which the orbit averaged tidal torque vanishes (Hut 1981)
@@ -194,6 +202,7 @@ def pseudo_synchronous_spin(e_e: float) -> float:
     return f1 / (f2 * (1 - e_e) ** 1.5)
 
 
+@njit
 def tidal_dissipation_inner(
     j_in: NDArray[np.float64],
     e_in: NDArray[np.float64],
@@ -234,6 +243,7 @@ class RhsParams(NamedTuple):
     tidal_rate: float = 0.0  # t_K / t_F, tidal dissipation
 
 
+@njit
 def rhs(
     tau: float,
     y: NDArray[np.float64],
@@ -295,7 +305,7 @@ def rhs(
     dj_in = dj_in + dj_in_diss
     de_in = de_in + de_in_diss
 
-    return np.concatenate([dj_in, de_in, dj_out, de_out])
+    return np.concatenate((dj_in, de_in, dj_out, de_out))
 
 
 def migration_finished(tau: float, y: NDArray[np.float64], params: RhsParams) -> float:
