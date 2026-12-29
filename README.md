@@ -1,120 +1,88 @@
-Based on SecuLab - [eugeneg88/SecuLab](https://github.com/eugeneg88/SecuLab)
 # SecuLab - Solves secular equations of motion with various additional effects
+
+Based on SecuLab - [eugeneg88/SecuLab](https://github.com/eugeneg88/SecuLab)
 
 Welcome to SecuLab!
 
 SecuLab is a Python package for the integration of the secular equations of motion of three-body hierarchical systems.
 Written by Alec Stanley and based on Evgeni Grishin's original code for studying various dynamical configurations focusing on hierarchical triples.
 
-The options for secular equations include
----
+## Secular Equations
 
 * **Secular evolution to octupole order**
 
-* **Additional fourth body**
-
 * **Single-averaging corrections**
+Based on [Luo et al. (2016)](https://ui.adsabs.harvard.edu/abs/2016MNRAS.458.3060L) and [Grishin et al. (2018)](https://ui.adsabs.harvard.edu/abs/2018MNRAS.481.4907G).
 
-Based on [Luo et al. (2016)](http://adsabs.harvard.edu/abs/2016MNRAS.458.3060L) and [Grishin et al. (2018)](http://adsabs.harvard.edu/abs/2018MNRAS.481.4907G).
+* **Back-reaction on the outer orbit**
 
-The options for additional forces include
----
 
-**Conservative short-range forces**
-(GR, tides), based on [Liu et al. (2015)](http://adsabs.harvard.edu/abs/2015MNRAS.447..747L).
+## Additional Forces
 
-**Tidal friction**
-Equilibrium tides from Hut (1981) (e.g. Fabrycky and Tremane (2007) for more modern equations). In addition, a simplified version of dynamical tides is possible (e.g. Moe and Kratter, 2018), with some modifications.
+* **Conservative short-range forces**
+(GR, tides), based on [Liu et al. (2015)](https://ui.adsabs.harvard.edu/abs/2015MNRAS.447..747L).
 
-**Gravitational wave emission and inspiral**
-Compared to Peters (1964) formulae
+* **Tidal friction**
+Equilibrium tides from [Hut (1981)](https://ui.adsabs.harvard.edu/abs/1981A%26A....99..126H) (see [Fabrycky and Tremaine (2007)](https://ui.adsabs.harvard.edu/abs/2007ApJ...669.1298F) for more modern equations).
 
-**Simplified Galactic tides**
-For wide binaries, based on Heisler and Tremaine (1986)
+## Clone / Download
 
-Clone / Download
----
-
-You need to have git installed. In addition, you need the NumPy and SciPy Python packages, and Matplotlib for plotting.
-Some tests require comparison with direct N-body code. I'm using [REBOUND](https://rebound.readthedocs.io/en/latest/), a high order accurate integrator.
-
-This command will create a folder of SecuLab. That's pretty much it!
+You need to have [git](https://git-scm.com/) installed. Clone the repository using this command, which will create a folder of SecuLab:
 
 ```bash
-git clone https://github.com/alecstanley-git/seculab.git
+git clone https://github.com/alecstanley-git/SecuLab.git
 ```
 
-Tests
----
+[`uv sync`](https://docs.astral.sh/uv/) installs all the required Python dependencies. Run it inside the folder. Refer to [`pyproject.toml`](pyproject.toml) for a list of dependencies if you choose not to use `uv`.
 
-This is still under construction!
-To test some of the features, I've created some scripts with test cases.
+The code requires a LaTeX installation for the plot style. Without this, change the style in [`main.py`](src/seculab/main.py) to `["science", "no-latex", "grid"]`.
 
-Quadrupole evolution
----
+The latest copy of Evgeni's original code has been preserved in [`src/evgeni`](src/evgeni). My code is in [`src/seculab`](src/seculab).
 
-This test should reproduce Figure 4. of  [Naoz et al. (2013)](http://adsabs.harvard.edu/abs/2013MNRAS.431.2155N) (Also Fig 3. in the [recent review](https://www.annualreviews.org/doi/10.1146/annurev-astro-081915-023315).
+## Usage
 
-```python
-import sl_tests as slt
-rebound_flag = True; t_end_myr = 1
-slt.test_quadupole_tpq(rebound_flag,t_end_myr)
+To run the code, simply use:
+
+```bash
+uv run main
 ```
 
-After about 5 minutes of integration you should get something like this:
+This will run the [main script](src/seculab/main.py) as written and will save the figures to the [`figures`](figures) directory. The main script contains all the options required to configure the system, including switching on and off any physical effects and tweaking the orbit parameters.
 
-![Test Quadrupole](figures/test_quadrupole_tpq.png)
+The code also comes with a [profiler script](src/seculab/profile.py) which calls [`pyinstrument`](https://pyinstrument.readthedocs.io/). This takes much longer than a normal run since it disables [`numba`](https://numba.pydata.org/) so you can see where the most expensive functions are. It is not as straightforward to profile the code with the compiled functions from `numba`. The script will open the report in a browser window.
 
-You can turn off the N_body comparison by setting
-
-```python
-rebound_flag = False
+```bash
+uv run prof
 ```
 
-Which will speed up the integration. You can also control the end time of the integration by changing `t_end_myr`.
+## Tests
 
-Circumbinary planets
----
+The tests check the equations and the integrator against published results. They were written with the help of AI. Run them from the project folder, using [uv](https://docs.astral.sh/uv/):
 
-This script reproduces Fig. 3 of [Martin and Triaud (2016)](http://adsabs.harvard.edu/abs/2016MNRAS.455L..46M):
-
-```python
-import sl_tests as slt
-rebound_flag = True; t_end_myr = 1; single_averaging_flag = False;
-incs = [157, 158, 159]
-slt.test_circumbinary_planets(rebound_flag,t_end_myr, single_averaging_flag, incs)
+```bash
+uv run pytest
 ```
 
-It might take about an hour to integrate with REBOUND the ~ 10^7 orbits up to 1 Myr, but eventually you will see something like this
+The full suite takes a few seconds. To run only some of the tests, pick a file or a keyword:
 
-![Circumbinary Planets SA OFF](figures/circumbinary_planets_sa_off.png)
-
-The dashed lines are the exact N-body while the solid lines are SecuLab integration. The results will fit a little better if we turn on the effective single averaging correction (more on that later!)
-
-```
- single_averaging_flag = True;
+```bash
+uv run pytest tests/test_bodies.py
+uv run pytest -k octupole
 ```
 
-This will reproduce a similar plot, only the first spikes are captured slightly better.
+[`tests/test_bodies.py`](tests/test_bodies.py) covers the setup of a system: converting orbital elements to vectors and back, input validation, timescales, and the strength of each extra force. [`tests/test_secular.py`](tests/test_secular.py) covers the equations of motion and full integrations:
 
-![Circumbinary Planets SA ON](figures/circumbinary_planets_sa_on.png)
+| Physics | Checked against |
+|---|---|
+| Quadrupole | Conserved quantities, and the analytic maximum eccentricity and critical inclination |
+| Octupole | Conserved quantities, and orbit flips |
+| Back-reaction on the outer orbit | Conservation of total angular momentum and energy, and Evgeni's code |
+| Short-range forces | [Liu et al. (2015)](https://ui.adsabs.harvard.edu/abs/2015MNRAS.447..747L), the perihelion precession of Mercury, and Evgeni's code |
+| Single averaging | An integration that follows the outer body around its orbit, as in [Luo et al. (2016)](https://ui.adsabs.harvard.edu/abs/2016MNRAS.458.3060L) |
+| Tidal dissipation | The rates of [Hut (1981)](https://ui.adsabs.harvard.edu/abs/1981A%26A....99..126H) and [Fabrycky and Tremaine (2007)](https://ui.adsabs.harvard.edu/abs/2007ApJ...669.1298F), and circularisation at constant angular momentum |
 
-Effective single averaging
----
+The comparisons with Evgeni's code skip the few terms where the two are known to differ. The comments in the tests explain each one.
 
-It is possible to add an effective force / potential that mimics the secular evolution with corrections from short-term variations of the orbital elements. The corrections is based on [Luo et al. (2016)](http://adsabs.harvard.edu/abs/2016MNRAS.458.3060L) and [Grishin et al. (2018)](http://adsabs.harvard.edu/abs/2018MNRAS.481.4907G).
+## License
 
-The following test reproduces Fig. 5 of [Luo et al. (2016)](http://adsabs.harvard.edu/abs/2016MNRAS.458.3060L):
-
-```python
-import sl_tests as slt
-rebound_flag = True
-t_end_myr = 0.5  
-slt.test_single_averaging(rebound_flag, t_end_myr)
-```
-
-This should reproduce the following plot:
-
-![Single Averaging](figures/single_averaging.png)
-
-Turning on single-averaging corrections could really matter!
+My code is released under the [MIT License](LICENSE). This does not cover Evgeni's original code in [`src/evgeni`](src/evgeni), which remains the property of its author.

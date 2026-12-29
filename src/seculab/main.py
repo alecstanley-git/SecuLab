@@ -2,7 +2,7 @@ import matplotlib.pyplot as plt  # noqa: I001
 import numpy as np
 import scienceplots  # noqa: F401
 
-from seculab.bodies import Body, Orbit, System
+from seculab.bodies import Body, Orbit, System, PhysicsFlags
 import seculab.constants as c
 from seculab.plotting import save_figure
 
@@ -54,8 +54,11 @@ def main():
     )
     system = System([inner, outer])
 
+    # Define flags to enable/disable
+    opts = PhysicsFlags()  # e.g. include_tidal_dissipation=False
+
     # Main integration call
-    tau, y = system.integrate(tau_end=50.0)
+    tau, y = system.integrate(tau_end=50.0, opts=opts)
 
     # Convert time to megayears
     t_myr = tau * system.kozai_timescale() / c.MYR
@@ -69,7 +72,7 @@ def main():
     # Plotting
     # ---
 
-    settings = str(system.orbits)  # stored in the metadata of each figure
+    settings = f"{system.orbits}, {opts}"  # stored in the metadata of each figure
 
     # Inner eccentricity and inclination against time
     fig, (ax_e, ax_i) = plt.subplots(
